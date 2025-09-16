@@ -1,7 +1,7 @@
 import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig } from "@shared/schema";
 import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs } from "@shared/schema";
 import { db } from "./db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
 export interface IStorage {
@@ -50,9 +50,11 @@ export interface IStorage {
   deleteCollaboration(id: string): Promise<boolean>;
   
   // Notification operations
-  getNotificationsByUserId(userId: string): Promise<Notification[]>;
+  getNotificationsByUserId(userId: string, options?: { limit?: number; offset?: number; unreadOnly?: boolean }): Promise<Notification[]>;
+  getUnreadNotificationCount(userId: string): Promise<number>;
   createNotification(notification: InsertNotification & { userId: string; projectId?: string }): Promise<Notification>;
   markNotificationAsRead(id: string): Promise<boolean>;
+  markAllNotificationsAsRead(userId: string): Promise<boolean>;
   deleteNotification(id: string): Promise<boolean>;
   
   // Export Config operations
@@ -253,8 +255,32 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Notification operations
-  async getNotificationsByUserId(userId: string): Promise<Notification[]> {
-    return await db.select().from(notifications).where(eq(notifications.userId, userId));
+  async getNotificationsByUserId(userId: string, options?: { limit?: number; offset?: number; unreadOnly?: boolean }): Promise<Notification[]> {
+    let query = db.select().from(notifications).where(eq(notifications.userId, userId));
+    
+    if (options?.unreadOnly) {
+      query = query.where(eq(notifications.isRead, false));
+    }
+    
+    // Order by creation date descending (newest first)
+    query = query.orderBy(desc(notifications.createdAt));
+    
+    if (options?.limit) {
+      query = query.limit(options.limit);
+    }
+    
+    if (options?.offset) {
+      query = query.offset(options.offset);
+    }
+    
+    return await query;
+  }
+
+  async getUnreadNotificationCount(userId: string): Promise<number> {
+    const result = await db.select({ count: sql`count(*)` })
+      .from(notifications)
+      .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false)));
+    return Number(result[0]?.count) || 0;
   }
 
   async createNotification(notificationData: InsertNotification & { userId: string; projectId?: string }): Promise<Notification> {
@@ -267,6 +293,13 @@ export class DatabaseStorage implements IStorage {
       .set({ isRead: true })
       .where(eq(notifications.id, id));
     return (result.rowCount ?? 0) > 0;
+  }
+
+  async markAllNotificationsAsRead(userId: string): Promise<boolean> {
+    const result = await db.update(notifications)
+      .set({ isRead: true })
+      .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false)));
+    return (result.rowCount ?? 0) >= 0;
   }
 
   async deleteNotification(id: string): Promise<boolean> {

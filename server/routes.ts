@@ -7,6 +7,7 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import bcrypt from "bcrypt";
+import { notificationService } from "./notification-service";
 
 // Extend Express Session interface to include user data
 declare module 'express-session' {
@@ -191,6 +192,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const project = await storage.createProject(projectData);
+      
+      // Send initial notification
+      await notificationService.notifyConversionStarted(userId, project.id);
       
       // Start processing in background (simulate API call)
       processProjectAsync(project.id);
@@ -917,15 +921,46 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
   
-  // Get user's notifications
+  // Get user's notifications with pagination
   app.get("/api/notifications", requireAuth, async (req, res) => {
     try {
       const userId = getCurrentUserId(req)!;
-      const notifications = await storage.getNotificationsByUserId(userId);
-      res.json(notifications);
+      const limit = parseInt(req.query.limit as string) || 20;
+      const offset = parseInt(req.query.offset as string) || 0;
+      const unreadOnly = req.query.unreadOnly === 'true';
+      
+      const notifications = await storage.getNotificationsByUserId(userId, {
+        limit,
+        offset,
+        unreadOnly
+      });
+      
+      const unreadCount = await storage.getUnreadNotificationCount(userId);
+      
+      res.json({
+        notifications,
+        unreadCount,
+        pagination: {
+          limit,
+          offset,
+          hasMore: notifications.length === limit
+        }
+      });
     } catch (error) {
       console.error("Error fetching notifications:", error);
       res.status(500).json({ message: "Failed to fetch notifications" });
+    }
+  });
+
+  // Get unread notification count
+  app.get("/api/notifications/unread-count", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const unreadCount = await storage.getUnreadNotificationCount(userId);
+      res.json({ unreadCount });
+    } catch (error) {
+      console.error("Error fetching unread count:", error);
+      res.status(500).json({ message: "Failed to fetch unread count" });
     }
   });
   
@@ -940,6 +975,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error marking notification as read:", error);
       res.status(500).json({ message: "Failed to mark notification as read" });
+    }
+  });
+
+  // Mark all notifications as read
+  app.put("/api/notifications/mark-all-read", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const success = await storage.markAllNotificationsAsRead(userId);
+      res.json({ message: "All notifications marked as read" });
+    } catch (error) {
+      console.error("Error marking all notifications as read:", error);
+      res.status(500).json({ message: "Failed to mark all notifications as read" });
     }
   });
   
@@ -964,17 +1011,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
 // Simulate async processing of uploaded PPT file
 async function processProjectAsync(projectId: string) {
   try {
-    // Update status to processing
+    // Get project and user information for notifications
+    const project = await storage.getProject(projectId);
+    if (!project) {
+      console.error(`Project ${projectId} not found for processing`);
+      return;
+    }
+
+    // Update status to processing and send notification
     await storage.updateProject(projectId, { 
       status: "processing", 
       progress: 10 
     });
+    await notificationService.notifyConversionProcessing(project.userId, projectId);
 
     // Simulate processing steps with progress updates
-    const progressSteps = [20, 35, 50, 65, 80, 95];
+    const progressSteps = [25, 50, 75, 95];
     for (const progress of progressSteps) {
       await new Promise(resolve => setTimeout(resolve, 2000));
       await storage.updateProject(projectId, { progress });
+      // Send progress notifications at key milestones
+      await notificationService.notifyConversionProgress(project.userId, projectId, progress);
     }
 
     // Complete processing
@@ -987,10 +1044,26 @@ async function processProjectAsync(projectId: string) {
       slideCount: Math.floor(Math.random() * 30) + 10
     });
 
+    // Send completion notification
+    await notificationService.notifyConversionCompleted(project.userId, projectId, project.name);
+
   } catch (error) {
-    await storage.updateProject(projectId, {
-      status: "failed",
-      errorMessage: "Conversion failed: Unable to process file"
-    });
+    console.error(`Error processing project ${projectId}:`, error);
+    
+    // Get project info for error notification
+    const project = await storage.getProject(projectId);
+    if (project) {
+      await storage.updateProject(projectId, {
+        status: "failed",
+        errorMessage: "Conversion failed: Unable to process file"
+      });
+      
+      // Send failure notification
+      await notificationService.notifyConversionFailed(
+        project.userId, 
+        projectId, 
+        "Unable to process the uploaded file. Please check the file format and try again."
+      );
+    }
   }
 }

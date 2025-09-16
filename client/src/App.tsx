@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/contexts/auth-context";
 import { CollaborationProvider } from "@/contexts/collaboration-context";
+import { NotificationProvider } from "@/contexts/notification-context";
 import { ProtectedRoute } from "@/components/protected-route";
 import Dashboard from "@/pages/dashboard";
 import Upload from "@/pages/upload";
@@ -60,12 +61,14 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <CollaborationProvider>
-          <TooltipProvider>
-            <Toaster />
-            <Router />
-          </TooltipProvider>
-        </CollaborationProvider>
+        <NotificationProvider>
+          <CollaborationProvider>
+            <TooltipProvider>
+              <Toaster />
+              <Router />
+            </TooltipProvider>
+          </CollaborationProvider>
+        </NotificationProvider>
       </AuthProvider>
     </QueryClientProvider>
   );

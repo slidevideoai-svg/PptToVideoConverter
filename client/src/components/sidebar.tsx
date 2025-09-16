@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { ApiConfigResponse } from "@/lib/types";
+import { NotificationCenter } from "@/components/notification-center";
 
 interface NavItem {
   href: string;
@@ -102,6 +103,14 @@ export default function Sidebar() {
 
   return (
     <aside className="w-64 bg-card border-r border-border flex-shrink-0 flex flex-col">
+      {/* Header with Notifications */}
+      <div className="p-4 border-b border-border">
+        <div className="flex items-center justify-between">
+          <h2 className="font-semibold text-foreground">AnimakerAI</h2>
+          <NotificationCenter />
+        </div>
+      </div>
+      
       <nav className="p-4 space-y-2 flex-1">
         {navItems.map((item) => {
           const Icon = item.icon;
