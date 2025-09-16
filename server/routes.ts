@@ -1,13 +1,14 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema } from "@shared/schema";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
 import bcrypt from "bcrypt";
 import { notificationService } from "./notification-service";
+import { exportService } from "./export-service";
 
 // Extend Express Session interface to include user data
 declare module 'express-session' {
@@ -918,6 +919,268 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error fetching user collaborations:", error);
       res.status(500).json({ message: "Failed to fetch collaborations" });
+    }
+  });
+  
+  // Export Routes
+  
+  // Get export history for a project
+  app.get("/api/projects/:projectId/exports", requireAuth, async (req, res) => {
+    try {
+      const project = await storage.getProject(req.params.projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const currentUserId = getCurrentUserId(req)!;
+      
+      // Check if user has access to project
+      if (project.userId !== currentUserId) {
+        const collaborations = await storage.getCollaborationsByProjectId(req.params.projectId);
+        const hasAccess = collaborations.some(c => c.userId === currentUserId);
+        if (!hasAccess) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+      }
+      
+      const exports = await storage.getExportConfigsByProjectId(req.params.projectId);
+      res.json(exports);
+    } catch (error) {
+      console.error("Error fetching project exports:", error);
+      res.status(500).json({ message: "Failed to fetch exports" });
+    }
+  });
+  
+  // Initiate new export
+  app.post("/api/projects/:projectId/export", requireAuth, async (req, res) => {
+    try {
+      const project = await storage.getProject(req.params.projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      // Only allow export for completed projects
+      if (project.status !== 'completed') {
+        return res.status(400).json({ message: "Project must be completed before export" });
+      }
+      
+      const currentUserId = getCurrentUserId(req)!;
+      
+      // Check if user has access to project
+      if (project.userId !== currentUserId) {
+        const collaborations = await storage.getCollaborationsByProjectId(req.params.projectId);
+        const hasAccess = collaborations.some(c => c.userId === currentUserId && 
+          (c.role === 'owner' || c.role === 'editor'));
+        if (!hasAccess) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+      }
+      
+      const exportData = insertExportConfigSchema.parse(req.body);
+      
+      // Create export configuration
+      const exportConfig = await storage.createExportConfig({
+        ...exportData,
+        projectId: req.params.projectId
+      });
+      
+      // Create notification for export started
+      await storage.createNotification({
+        userId: currentUserId,
+        projectId: req.params.projectId,
+        type: "export_started",
+        title: "Export Started",
+        message: `Export of "${project.name}" has been queued`,
+        data: { 
+          exportId: exportConfig.id,
+          format: exportData.format,
+          quality: exportData.quality
+        }
+      });
+      
+      // Add to export queue for processing
+      await exportService.addToQueue(exportConfig.id);
+      
+      res.status(201).json(exportConfig);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid export configuration", errors: error.errors });
+      }
+      console.error("Error creating export:", error);
+      res.status(500).json({ message: "Failed to create export" });
+    }
+  });
+  
+  // Get single export status
+  app.get("/api/exports/:exportId", requireAuth, async (req, res) => {
+    try {
+      const exportConfig = await storage.getExportConfig(req.params.exportId);
+      if (!exportConfig) {
+        return res.status(404).json({ message: "Export not found" });
+      }
+      
+      const project = await storage.getProject(exportConfig.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const currentUserId = getCurrentUserId(req)!;
+      
+      // Check if user has access to project
+      if (project.userId !== currentUserId) {
+        const collaborations = await storage.getCollaborationsByProjectId(exportConfig.projectId!);
+        const hasAccess = collaborations.some(c => c.userId === currentUserId);
+        if (!hasAccess) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+      }
+      
+      res.json({
+        ...exportConfig,
+        projectName: project.name
+      });
+    } catch (error) {
+      console.error("Error fetching export:", error);
+      res.status(500).json({ message: "Failed to fetch export" });
+    }
+  });
+  
+  // Download export file
+  app.get("/api/exports/:exportId/download", requireAuth, async (req, res) => {
+    try {
+      const exportConfig = await storage.getExportConfig(req.params.exportId);
+      if (!exportConfig) {
+        return res.status(404).json({ message: "Export not found" });
+      }
+      
+      if (exportConfig.status !== 'completed') {
+        return res.status(400).json({ message: "Export is not completed yet" });
+      }
+      
+      if (!exportConfig.outputUrl) {
+        return res.status(400).json({ message: "Export file not available" });
+      }
+      
+      const project = await storage.getProject(exportConfig.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const currentUserId = getCurrentUserId(req)!;
+      
+      // Check if user has access to project
+      if (project.userId !== currentUserId) {
+        const collaborations = await storage.getCollaborationsByProjectId(exportConfig.projectId!);
+        const hasAccess = collaborations.some(c => c.userId === currentUserId);
+        if (!hasAccess) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+      }
+      
+      // Check if file exists
+      const filePath = path.resolve(exportConfig.outputUrl);
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ message: "Export file not found" });
+      }
+      
+      const fileName = `${project.name}_${exportConfig.quality}_${exportConfig.format}.${exportConfig.format}`;
+      
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      
+      const fileStream = fs.createReadStream(filePath);
+      fileStream.pipe(res);
+      
+      fileStream.on('error', (error) => {
+        console.error("Error streaming file:", error);
+        if (!res.headersSent) {
+          res.status(500).json({ message: "Error downloading file" });
+        }
+      });
+      
+    } catch (error) {
+      console.error("Error downloading export:", error);
+      if (!res.headersSent) {
+        res.status(500).json({ message: "Failed to download export" });
+      }
+    }
+  });
+  
+  // Cancel/delete export
+  app.delete("/api/exports/:exportId", requireAuth, async (req, res) => {
+    try {
+      const exportConfig = await storage.getExportConfig(req.params.exportId);
+      if (!exportConfig) {
+        return res.status(404).json({ message: "Export not found" });
+      }
+      
+      const project = await storage.getProject(exportConfig.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const currentUserId = getCurrentUserId(req)!;
+      
+      // Check if user has access to project
+      if (project.userId !== currentUserId) {
+        const collaborations = await storage.getCollaborationsByProjectId(exportConfig.projectId!);
+        const hasAccess = collaborations.some(c => c.userId === currentUserId && 
+          (c.role === 'owner' || c.role === 'editor'));
+        if (!hasAccess) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+      }
+      
+      // If export is in progress, cancel it from the export service
+      if (exportConfig.status === 'pending' || exportConfig.status === 'processing') {
+        await exportService.removeFromQueue(req.params.exportId);
+        
+        // Create notification for export cancelled
+        await storage.createNotification({
+          userId: currentUserId,
+          projectId: exportConfig.projectId!,
+          type: "export_cancelled",
+          title: "Export Cancelled",
+          message: `Export of "${project.name}" has been cancelled`,
+          data: { 
+            exportId: exportConfig.id,
+            format: exportConfig.format,
+            quality: exportConfig.quality
+          }
+        });
+      }
+      
+      // Delete the export config
+      const deleted = await storage.deleteExportConfig(req.params.exportId);
+      if (!deleted) {
+        return res.status(500).json({ message: "Failed to delete export" });
+      }
+      
+      // Clean up output file if it exists
+      if (exportConfig.outputUrl && fs.existsSync(exportConfig.outputUrl)) {
+        try {
+          fs.unlinkSync(exportConfig.outputUrl);
+        } catch (error) {
+          console.error("Error deleting export file:", error);
+        }
+      }
+      
+      res.status(204).send();
+    } catch (error) {
+      console.error("Error deleting export:", error);
+      res.status(500).json({ message: "Failed to delete export" });
+    }
+  });
+  
+  // Get user's export history across all projects
+  app.get("/api/exports/my", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const exports = await storage.getExportConfigsByUserId(userId);
+      res.json(exports);
+    } catch (error) {
+      console.error("Error fetching user exports:", error);
+      res.status(500).json({ message: "Failed to fetch exports" });
     }
   });
   

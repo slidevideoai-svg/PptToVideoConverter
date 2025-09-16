@@ -1,16 +1,19 @@
-import { FileText, Video, AlertTriangle, Check, Clock, Play, Download, RotateCcw, Trash2, Eye, Edit } from "lucide-react";
+import { FileText, Video, AlertTriangle, Check, Clock, Play, Download, RotateCcw, Trash2, Eye, Edit, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import ProgressBar from "./progress-bar";
+import ExportModal from "./export-modal";
 import { Project, ProjectStatus } from "@/lib/types";
 import { formatDistanceToNow } from "date-fns";
 import { Link } from "wouter";
+import { useState } from "react";
 
 interface ProjectCardProps {
   project: Project;
   onRetry?: (id: string) => void;
   onDelete?: (id: string) => void;
+  onExport?: (id: string) => void;
 }
 
 const statusConfig: Record<ProjectStatus, {
@@ -45,10 +48,16 @@ const statusConfig: Record<ProjectStatus, {
   }
 };
 
-export default function ProjectCard({ project, onRetry, onDelete }: ProjectCardProps) {
+export default function ProjectCard({ project, onRetry, onDelete, onExport }: ProjectCardProps) {
+  const [showExportModal, setShowExportModal] = useState(false);
   const status = statusConfig[project.status];
   const StatusIcon = status.icon;
   const timeAgo = formatDistanceToNow(new Date(project.createdAt), { addSuffix: true });
+
+  const handleExport = () => {
+    setShowExportModal(true);
+    onExport?.(project.id);
+  };
 
   return (
     <div className="project-card bg-card border border-border rounded-xl p-6 space-y-4" data-testid={`project-card-${project.id}`}>
@@ -173,6 +182,16 @@ export default function ProjectCard({ project, onRetry, onDelete }: ProjectCardP
               <Button 
                 variant="ghost" 
                 size="sm" 
+                className="text-muted-foreground hover:text-primary"
+                onClick={handleExport}
+                data-testid={`button-export-${project.id}`}
+              >
+                <Upload className="mr-1 h-4 w-4" />
+                Export
+              </Button>
+              <Button 
+                variant="ghost" 
+                size="sm" 
                 className="text-muted-foreground hover:text-success"
                 data-testid={`button-download-${project.id}`}
               >
@@ -224,6 +243,15 @@ export default function ProjectCard({ project, onRetry, onDelete }: ProjectCardP
           )}
         </div>
       </div>
+
+      {/* Export Modal */}
+      <ExportModal
+        isOpen={showExportModal}
+        onClose={() => setShowExportModal(false)}
+        projectId={project.id}
+        projectName={project.name}
+        duration={project.duration || undefined}
+      />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import Header from "@/components/header";
 import Sidebar from "@/components/sidebar";
 import UploadZone from "@/components/upload-zone";
 import ProjectCard from "@/components/project-card";
+import ExportHistory from "@/components/export-history";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiRequest } from "@/lib/queryClient";
@@ -280,6 +281,28 @@ export default function Dashboard() {
                 </div>
               </div>
             )}
+          </section>
+
+          {/* Export Management */}
+          <section className="mt-12">
+            <div className="flex items-center justify-between mb-6">
+              <div>
+                <h2 className="text-2xl font-heading font-bold text-foreground">Export Management</h2>
+                <p className="text-muted-foreground">Track and manage your video exports</p>
+              </div>
+              <Link href="/exports">
+                <Button variant="outline" data-testid="button-view-all-exports">
+                  View All Exports
+                  <ArrowRight className="ml-2 h-4 w-4" />
+                </Button>
+              </Link>
+            </div>
+            
+            <ExportHistory 
+              showProjectNames={true}
+              compact={true}
+              maxItems={5}
+            />
           </section>
 
           {/* Recent Activity */}

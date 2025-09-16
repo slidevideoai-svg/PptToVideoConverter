@@ -58,7 +58,10 @@ export interface IStorage {
   deleteNotification(id: string): Promise<boolean>;
   
   // Export Config operations
+  getExportConfig(id: string): Promise<ExportConfig | undefined>;
   getExportConfigsByProjectId(projectId: string): Promise<ExportConfig[]>;
+  getExportConfigsByUserId(userId: string): Promise<ExportConfig[]>;
+  getExportConfigsByStatus(status: string): Promise<ExportConfig[]>;
   createExportConfig(config: InsertExportConfig & { projectId: string }): Promise<ExportConfig>;
   updateExportConfig(id: string, updates: Partial<InsertExportConfig & { status: string; outputUrl: string; fileSize: number }>): Promise<ExportConfig | undefined>;
   deleteExportConfig(id: string): Promise<boolean>;
@@ -308,8 +311,43 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Export Config operations
+  async getExportConfig(id: string): Promise<ExportConfig | undefined> {
+    const [config] = await db.select().from(exportConfigs).where(eq(exportConfigs.id, id));
+    return config || undefined;
+  }
+
   async getExportConfigsByProjectId(projectId: string): Promise<ExportConfig[]> {
-    return await db.select().from(exportConfigs).where(eq(exportConfigs.projectId, projectId));
+    return await db.select().from(exportConfigs)
+      .where(eq(exportConfigs.projectId, projectId))
+      .orderBy(desc(exportConfigs.createdAt));
+  }
+
+  async getExportConfigsByUserId(userId: string): Promise<ExportConfig[]> {
+    return await db.select({
+      id: exportConfigs.id,
+      projectId: exportConfigs.projectId,
+      format: exportConfigs.format,
+      quality: exportConfigs.quality,
+      frameRate: exportConfigs.frameRate,
+      bitrate: exportConfigs.bitrate,
+      customSettings: exportConfigs.customSettings,
+      status: exportConfigs.status,
+      outputUrl: exportConfigs.outputUrl,
+      fileSize: exportConfigs.fileSize,
+      createdAt: exportConfigs.createdAt,
+      updatedAt: exportConfigs.updatedAt,
+      projectName: projects.name
+    })
+    .from(exportConfigs)
+    .leftJoin(projects, eq(exportConfigs.projectId, projects.id))
+    .where(eq(projects.userId, userId))
+    .orderBy(desc(exportConfigs.createdAt));
+  }
+
+  async getExportConfigsByStatus(status: string): Promise<ExportConfig[]> {
+    return await db.select().from(exportConfigs)
+      .where(eq(exportConfigs.status, status))
+      .orderBy(exportConfigs.createdAt);
   }
 
   async createExportConfig(configData: InsertExportConfig & { projectId: string }): Promise<ExportConfig> {

@@ -25,12 +25,14 @@ import {
   Image,
   Sparkles,
   ArrowLeft,
-  Settings
+  Settings,
+  Upload
 } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
 import SlideCanvas, { type FabricObjectWithId } from "@/components/slide-canvas";
+import ExportModal from "@/components/export-modal";
 import type { Project, Slide, SlideElement } from "@/lib/types";
 import { useCollaboration } from "@/contexts/collaboration-context";
 import { UserPresence } from "@/components/collaboration/user-presence";
@@ -45,6 +47,7 @@ export default function SlideEditor() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [showCollaborationPanel, setShowCollaborationPanel] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const canvasContainerRef = useRef<HTMLDivElement>(null);
@@ -454,6 +457,22 @@ export default function SlideEditor() {
                 <ZoomIn className="h-4 w-4" />
               </Button>
             </div>
+            
+            <div className="flex-1" />
+            
+            {/* Export Button */}
+            {project?.status === 'completed' && (
+              <Button 
+                variant="default" 
+                size="sm"
+                onClick={() => setShowExportModal(true)}
+                data-testid="button-export-video"
+                className="bg-green-600 hover:bg-green-700"
+              >
+                <Upload className="h-4 w-4 mr-2" />
+                Export Video
+              </Button>
+            )}
           </div>
 
           {/* Canvas Area */}
@@ -668,6 +687,17 @@ export default function SlideEditor() {
           </Tabs>
         </div>
       </div>
+      
+      {/* Export Modal */}
+      {project && (
+        <ExportModal
+          isOpen={showExportModal}
+          onClose={() => setShowExportModal(false)}
+          projectId={projectId}
+          projectName={project.name}
+          duration={project.duration || undefined}
+        />
+      )}
     </div>
   );
 }
