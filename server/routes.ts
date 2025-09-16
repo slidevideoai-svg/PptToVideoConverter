@@ -175,7 +175,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Create new project with file upload
   app.post("/api/projects", requireAuth, upload.single('file'), async (req, res) => {
     try {
+      console.log('Upload attempt - Headers:', req.headers['content-type']);
+      console.log('Upload attempt - Body keys:', Object.keys(req.body));
+      console.log('Upload attempt - File received:', !!req.file);
+      console.log('Upload attempt - File details:', req.file ? { name: req.file.originalname, size: req.file.size } : 'No file');
+      
       if (!req.file) {
+        console.log('Upload failed: No file in request');
         return res.status(400).json({ message: "No file uploaded" });
       }
 
