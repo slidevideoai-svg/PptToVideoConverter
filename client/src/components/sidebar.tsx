@@ -1,5 +1,5 @@
 import { Link, useLocation } from "wouter";
-import { Home, Upload, FolderOpen, Download, Settings } from "lucide-react";
+import { Home, Upload, FolderOpen, Download, Settings, Palette } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,6 +20,7 @@ const navItems: NavItem[] = [
   { href: "/", icon: Home, label: "Dashboard" },
   { href: "/upload", icon: Upload, label: "Upload" },
   { href: "/projects", icon: FolderOpen, label: "Projects" },
+  { href: "/templates", icon: Palette, label: "Templates" },
   { href: "/downloads", icon: Download, label: "Downloads" },
   { href: "/settings", icon: Settings, label: "Settings" },
 ];

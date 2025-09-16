@@ -1,5 +1,7 @@
-import { Plus, Check, AlertCircle } from "lucide-react";
+import { Plus, Check, AlertCircle, Palette, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import Header from "@/components/header";
 import Sidebar from "@/components/sidebar";
 import UploadZone from "@/components/upload-zone";
@@ -8,7 +10,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { Project } from "@/lib/types";
+import { Project, Template } from "@/lib/types";
+import { Link } from "wouter";
 
 export default function Dashboard() {
   const [isUploading, setIsUploading] = useState(false);
@@ -19,6 +22,16 @@ export default function Dashboard() {
     queryKey: ["/api/projects"],
     refetchInterval: (data) => {
       return Array.isArray(data) && data.some(p => ['pending', 'processing'].includes(p.status)) ? 2000 : false;
+    },
+  });
+
+  const { data: templates, isLoading: templatesLoading } = useQuery<Template[]>({
+    queryKey: ["/api/templates", { limit: 6 }],
+    queryFn: async () => {
+      const response = await fetch("/api/templates");
+      if (!response.ok) throw new Error("Failed to fetch templates");
+      const allTemplates = await response.json();
+      return allTemplates.slice(0, 6); // Get first 6 for dashboard
     },
   });
 
@@ -100,11 +113,118 @@ export default function Dashboard() {
         <main className="flex-1 p-6">
           {/* Upload Section */}
           <section className="mb-8">
-            <UploadZone 
-              onFileSelect={handleFileSelect}
-              isUploading={isUploading}
-              data-testid="main-upload-zone"
-            />
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <UploadZone 
+                onFileSelect={handleFileSelect}
+                isUploading={isUploading}
+                data-testid="main-upload-zone"
+              />
+              
+              {/* Start from Template */}
+              <div className="border-2 border-dashed border-muted rounded-xl p-8 text-center bg-card">
+                <div className="max-w-md mx-auto">
+                  <div className="w-16 h-16 bg-gradient-to-br from-secondary/20 to-accent/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                    <Palette className="text-muted-foreground text-2xl" size={32} />
+                  </div>
+                  
+                  <h3 className="text-xl font-heading font-semibold text-foreground mb-2">
+                    Start from Template
+                  </h3>
+                  
+                  <p className="text-muted-foreground mb-6">
+                    Choose from our collection of professionally designed templates
+                  </p>
+                  
+                  <Link href="/templates">
+                    <Button className="btn-secondary" data-testid="button-browse-templates">
+                      <Palette className="mr-2 h-4 w-4" />
+                      Browse Templates
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Popular Templates Section */}
+          <section className="mb-12">
+            <div className="flex items-center justify-between mb-6">
+              <div>
+                <h2 className="text-2xl font-heading font-bold text-foreground">Popular Templates</h2>
+                <p className="text-muted-foreground">Get started quickly with these popular designs</p>
+              </div>
+              <Link href="/templates">
+                <Button variant="outline" data-testid="button-view-all-templates">
+                  View All
+                  <ArrowRight className="ml-2 h-4 w-4" />
+                </Button>
+              </Link>
+            </div>
+
+            {templatesLoading ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {[1, 2, 3, 4, 5, 6].map((i) => (
+                  <Card key={i} className="animate-pulse">
+                    <CardHeader>
+                      <div className="h-24 bg-muted rounded"></div>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="h-4 bg-muted rounded mb-2"></div>
+                      <div className="h-3 bg-muted rounded w-3/4"></div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            ) : templates && templates.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {templates.map((template) => (
+                  <Card key={template.id} className="group hover:shadow-lg transition-shadow cursor-pointer">
+                    <CardHeader className="pb-3">
+                      {template.thumbnail ? (
+                        <div 
+                          className="h-24 bg-cover bg-center rounded-lg"
+                          style={{ backgroundImage: `url(${template.thumbnail})` }}
+                        />
+                      ) : (
+                        <div className="h-24 bg-gradient-to-br from-primary/20 to-accent/20 rounded-lg flex items-center justify-center">
+                          <Palette className="h-6 w-6 text-muted-foreground" />
+                        </div>
+                      )}
+                    </CardHeader>
+                    <CardContent>
+                      <div className="flex items-start justify-between mb-2">
+                        <CardTitle className="text-sm font-semibold line-clamp-1" data-testid={`text-template-name-${template.id}`}>
+                          {template.name}
+                        </CardTitle>
+                        <Badge variant="secondary" className="text-xs">
+                          {template.category}
+                        </Badge>
+                      </div>
+                      {template.description && (
+                        <CardDescription className="text-xs line-clamp-2 mb-3">
+                          {template.description}
+                        </CardDescription>
+                      )}
+                      <Button size="sm" className="w-full" data-testid={`button-use-template-${template.id}`}>
+                        Use Template
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            ) : (
+              <div className="text-center py-8">
+                <Palette className="mx-auto h-12 w-12 text-muted-foreground mb-4" />
+                <h3 className="text-lg font-semibold text-foreground mb-2">No templates available</h3>
+                <p className="text-muted-foreground mb-4">Create your first template to get started</p>
+                <Link href="/templates">
+                  <Button data-testid="button-create-first-template">
+                    <Plus className="mr-2 h-4 w-4" />
+                    Create Template
+                  </Button>
+                </Link>
+              </div>
+            )}
           </section>
 
           {/* Projects Section */}

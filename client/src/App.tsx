@@ -8,6 +8,7 @@ import { ProtectedRoute } from "@/components/protected-route";
 import Dashboard from "@/pages/dashboard";
 import Upload from "@/pages/upload";
 import Projects from "@/pages/projects";
+import Templates from "@/pages/templates";
 import Settings from "@/pages/settings";
 import Login from "@/pages/login";
 import Register from "@/pages/register";
@@ -31,6 +32,11 @@ function Router() {
       <Route path="/projects">
         <ProtectedRoute>
           <Projects />
+        </ProtectedRoute>
+      </Route>
+      <Route path="/templates">
+        <ProtectedRoute>
+          <Templates />
         </ProtectedRoute>
       </Route>
       <Route path="/settings">

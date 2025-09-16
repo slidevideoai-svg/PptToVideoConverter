@@ -225,7 +225,7 @@ export const exportConfigsRelations = relations(exportConfigs, ({ one }) => ({
   }),
 }));
 
-// Insert schemas
+// Template schemas
 export const insertTemplateSchema = createInsertSchema(templates).pick({
   name: true,
   description: true,
@@ -234,6 +234,22 @@ export const insertTemplateSchema = createInsertSchema(templates).pick({
   config: true,
   isPublic: true,
 });
+
+export const updateTemplateSchema = createInsertSchema(templates).pick({
+  name: true,
+  description: true,
+  category: true,
+  thumbnail: true,
+  config: true,
+  isPublic: true,
+}).partial();
+
+// Template types
+export type InsertTemplate = z.infer<typeof insertTemplateSchema>;
+export type Template = typeof templates.$inferSelect;
+export type UpdateTemplate = z.infer<typeof updateTemplateSchema>;
+
+// Insert schemas for extended models
 
 export const insertSlideSchema = createInsertSchema(slides).pick({
   slideNumber: true,
@@ -275,8 +291,6 @@ export const insertExportConfigSchema = createInsertSchema(exportConfigs).pick({
 });
 
 // Type exports
-export type Template = typeof templates.$inferSelect;
-export type InsertTemplate = z.infer<typeof insertTemplateSchema>;
 export type Slide = typeof slides.$inferSelect;
 export type InsertSlide = z.infer<typeof insertSlideSchema>;
 export type SlideElement = typeof slideElements.$inferSelect;

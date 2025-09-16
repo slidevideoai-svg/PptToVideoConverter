@@ -1,7 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema } from "@shared/schema";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
@@ -306,6 +306,115 @@ export async function registerRoutes(app: Express): Promise<Server> {
         success: false, 
         message: "API connection test failed" 
       });
+    }
+  });
+
+  // Template routes
+  
+  // Get all public templates with optional filtering
+  app.get("/api/templates", async (req, res) => {
+    try {
+      const { category, search } = req.query;
+      let templates = await storage.getTemplates();
+      
+      // Filter by category if provided
+      if (category && category !== 'all') {
+        templates = templates.filter(t => t.category === category);
+      }
+      
+      // Search by name or description if provided
+      if (search) {
+        const searchLower = (search as string).toLowerCase();
+        templates = templates.filter(t => 
+          t.name.toLowerCase().includes(searchLower) || 
+          (t.description && t.description.toLowerCase().includes(searchLower))
+        );
+      }
+      
+      res.json(templates);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch templates" });
+    }
+  });
+
+  // Get single template
+  app.get("/api/templates/:id", async (req, res) => {
+    try {
+      const template = await storage.getTemplate(req.params.id);
+      if (!template) {
+        return res.status(404).json({ message: "Template not found" });
+      }
+      
+      res.json(template);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch template" });
+    }
+  });
+
+  // Create new template (authenticated)
+  app.post("/api/templates", requireAuth, async (req, res) => {
+    try {
+      const templateData = insertTemplateSchema.parse(req.body);
+      const userId = getCurrentUserId(req)!;
+      
+      const template = await storage.createTemplate({
+        ...templateData,
+        createdById: userId
+      });
+      
+      res.status(201).json(template);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create template" });
+    }
+  });
+
+  // Update template (owner only)
+  app.put("/api/templates/:id", requireAuth, async (req, res) => {
+    try {
+      const updates = updateTemplateSchema.parse(req.body);
+      
+      // First check if template exists and user owns it
+      const template = await storage.getTemplate(req.params.id);
+      if (!template) {
+        return res.status(404).json({ message: "Template not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (template.createdById !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedTemplate = await storage.updateTemplate(req.params.id, updates);
+      res.json(updatedTemplate);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update template" });
+    }
+  });
+
+  // Delete template (owner only)
+  app.delete("/api/templates/:id", requireAuth, async (req, res) => {
+    try {
+      // First check if template exists and user owns it
+      const template = await storage.getTemplate(req.params.id);
+      if (!template) {
+        return res.status(404).json({ message: "Template not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (template.createdById !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteTemplate(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete template" });
     }
   });
 

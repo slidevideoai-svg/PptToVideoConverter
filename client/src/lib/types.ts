@@ -42,3 +42,16 @@ export interface UploadProgress {
   total: number;
   percentage: number;
 }
+
+export interface Template {
+  id: string;
+  name: string;
+  description: string | null;
+  category: string;
+  thumbnail: string | null;
+  config: Record<string, any> | null;
+  isPublic: boolean | null;
+  createdById: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
