@@ -160,7 +160,7 @@ export default function Projects() {
                   className="flex items-center space-x-1"
                   data-testid={`badge-${status}-count`}
                 >
-                  <span className="capitalize">{String(status)}: {count}</span>
+                  <span className="capitalize">{String(status)}: {String(count)}</span>
                 </Badge>
               ))}
             </div>
