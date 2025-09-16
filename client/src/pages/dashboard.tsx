@@ -17,6 +17,9 @@ export default function Dashboard() {
 
   const { data: projects, isLoading } = useQuery<Project[]>({
     queryKey: ["/api/projects"],
+    refetchInterval: (data) => {
+      return Array.isArray(data) && data.some(p => ['pending', 'processing'].includes(p.status)) ? 2000 : false;
+    },
   });
 
   const uploadMutation = useMutation({
