@@ -24,8 +24,15 @@ import {
   Unlock,
   RotateCw,
   Copy,
-  Trash2
+  Trash2,
+  Sparkles
 } from "lucide-react";
+import TextAnimationPicker from "@/components/text-animation-picker";
+import { TextAnimationEngine, type AnimationConfig } from "@/lib/animation-presets";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { useCollaboration } from "@/contexts/collaboration-context";
 
 interface PropertyFieldProps {
   label: string;
@@ -73,6 +80,8 @@ function ColorPicker({ value, onChange, label }: ColorPickerProps) {
 interface PropertiesPanelProps {
   selectedElement: any;
   selectedSlide: any;
+  currentFrame?: number;
+  projectFPS?: number;
   onElementUpdate: (updates: any) => void;
   onSlideUpdate: (updates: any) => void;
   onElementDelete: () => void;
@@ -84,6 +93,8 @@ interface PropertiesPanelProps {
 export default function PropertiesPanel({
   selectedElement,
   selectedSlide,
+  currentFrame = 0,
+  projectFPS = 30,
   onElementUpdate,
   onSlideUpdate,
   onElementDelete,
@@ -93,6 +104,42 @@ export default function PropertiesPanel({
 }: PropertiesPanelProps) {
   const [localElement, setLocalElement] = useState<any>(null);
   const [localSlide, setLocalSlide] = useState<any>(null);
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { sendElementUpdate } = useCollaboration();
+
+  // Mutation for creating keyframes
+  const createKeyframesMutation = useMutation({
+    mutationFn: async (keyframes: any[]) => {
+      const promises = keyframes.map(keyframe => 
+        apiRequest("POST", `/api/keyframes`, keyframe)
+      );
+      return Promise.all(promises);
+    },
+    onSuccess: () => {
+      // Invalidate relevant queries to match timeline editor cache patterns
+      queryClient.invalidateQueries({ 
+        queryKey: ["/api/keyframes"] 
+      });
+      // Also invalidate specific visual element keyframes if needed
+      if (selectedElement?.id) {
+        queryClient.invalidateQueries({ 
+          queryKey: ["/api/visual-elements", selectedElement.id, "keyframes"] 
+        });
+      }
+      toast({
+        title: "Animation Applied",
+        description: "Text animation has been successfully applied",
+      });
+    },
+    onError: () => {
+      toast({
+        title: "Error",
+        description: "Failed to apply animation",
+        variant: "destructive"
+      });
+    }
+  });
 
   useEffect(() => {
     if (selectedElement) {
@@ -159,6 +206,77 @@ export default function PropertiesPanel({
     onSlideUpdate(updatedSlide);
   };
 
+  // Animation handlers
+  const handleAnimationSelect = async (presetId: string, config: AnimationConfig) => {
+    if (!selectedElement || !localElement) return;
+
+    try {
+      // Convert animation config to keyframes using actual timeline settings
+      const keyframes = TextAnimationEngine.convertConfigToKeyframes(
+        selectedElement.id,
+        presetId,
+        config,
+        currentFrame, // Use current frame from props
+        projectFPS // Use project FPS from props
+      );
+
+      // Format keyframes for the API (add visualElementId and other required fields)
+      const formattedKeyframes = keyframes.map(kf => ({
+        visualElementId: selectedElement.id,
+        frame: kf.frame,
+        property: kf.property,
+        value: kf.value,
+        easing: kf.easing
+      }));
+      
+      // Create keyframes in the database
+      await createKeyframesMutation.mutateAsync(formattedKeyframes);
+
+      // Update element metadata to track animation
+      const updatedElement = {
+        ...localElement,
+        animation: {
+          presetId,
+          config,
+          keyframes: keyframes.length
+        }
+      };
+      
+      setLocalElement(updatedElement);
+      onElementUpdate(updatedElement);
+
+      // Send collaboration update
+      sendElementUpdate(selectedElement.id, {
+        type: 'animation_applied',
+        presetId,
+        config
+      });
+
+    } catch (error) {
+      console.error('Failed to apply animation:', error);
+    }
+  };
+
+  const handleAnimationPreview = (presetId: string, config: AnimationConfig) => {
+    if (!selectedElement) return;
+    
+    // Find the actual DOM element for preview
+    const canvasElement = document.querySelector(`[data-element-id="${selectedElement.id}"]`);
+    if (canvasElement) {
+      try {
+        TextAnimationEngine.previewAnimation(canvasElement, presetId, config);
+      } catch (error) {
+        console.error('Animation preview error:', error);
+      }
+    }
+  };
+
+  const handleAnimationStop = () => {
+    if (selectedElement) {
+      TextAnimationEngine.stopAnimation(selectedElement.id);
+    }
+  };
+
   const renderElementProperties = () => {
     if (!localElement) {
       return (
@@ -174,7 +292,10 @@ export default function PropertiesPanel({
         <TabsList className="grid w-full grid-cols-4 mb-4">
           <TabsTrigger value="general" className="text-xs">General</TabsTrigger>
           <TabsTrigger value="style" className="text-xs">Style</TabsTrigger>
-          <TabsTrigger value="animation" className="text-xs">Animation</TabsTrigger>
+          <TabsTrigger value="animation" className="text-xs">
+            <Sparkles className="h-3 w-3 mr-1" />
+            Animation
+          </TabsTrigger>
           <TabsTrigger value="advanced" className="text-xs">Advanced</TabsTrigger>
         </TabsList>
 
@@ -443,53 +564,60 @@ export default function PropertiesPanel({
         </TabsContent>
 
         <TabsContent value="animation" className="space-y-4">
-          <PropertyField label="Entrance Animation">
-            <Select defaultValue="none">
-              <SelectTrigger data-testid="select-entrance-animation">
-                <SelectValue placeholder="Select animation" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">None</SelectItem>
-                <SelectItem value="fade-in">Fade In</SelectItem>
-                <SelectItem value="slide-in">Slide In</SelectItem>
-                <SelectItem value="bounce-in">Bounce In</SelectItem>
-                <SelectItem value="zoom-in">Zoom In</SelectItem>
-                <SelectItem value="rotate-in">Rotate In</SelectItem>
-              </SelectContent>
-            </Select>
-          </PropertyField>
-
-          <PropertyField label="Animation Duration">
-            <div className="flex items-center space-x-2">
-              <Slider
-                defaultValue={[1000]}
-                max={5000}
-                min={100}
-                step={100}
-                className="flex-1"
-                data-testid="slider-animation-duration"
+          {/* Text Animation System */}
+          {localElement.text ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <Label className="text-sm font-medium">Text Animations</Label>
+                <Badge variant="secondary" className="text-xs">
+                  Text Element
+                </Badge>
+              </div>
+              
+              <TextAnimationPicker
+                selectedElementId={selectedElement?.id}
+                onAnimationSelect={handleAnimationSelect}
+                onAnimationPreview={handleAnimationPreview}
+                onAnimationStop={handleAnimationStop}
+                defaultConfig={localElement.animation?.config}
+                className="border-0 shadow-none p-0"
               />
-              <span className="text-xs text-muted-foreground">1.0s</span>
+              
+              {localElement.animation && (
+                <div className="mt-4 p-3 bg-muted rounded-lg">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <Label className="text-sm font-medium">Current Animation</Label>
+                      <p className="text-xs text-muted-foreground">
+                        {localElement.animation.presetId} • {localElement.animation.keyframes} keyframes
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setLocalElement({ ...localElement, animation: null });
+                        handleAnimationStop();
+                      }}
+                      data-testid="button-remove-animation"
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
-          </PropertyField>
-
-          <PropertyField label="Animation Delay">
-            <div className="flex items-center space-x-2">
-              <Slider
-                defaultValue={[0]}
-                max={3000}
-                min={0}
-                step={100}
-                className="flex-1"
-                data-testid="slider-animation-delay"
-              />
-              <span className="text-xs text-muted-foreground">0.0s</span>
+          ) : (
+            <div className="flex flex-col items-center justify-center h-32 text-center space-y-2">
+              <Type className="h-8 w-8 text-muted-foreground" />
+              <div>
+                <p className="text-sm font-medium">Text Animations</p>
+                <p className="text-xs text-muted-foreground">
+                  Select a text element to apply animations
+                </p>
+              </div>
             </div>
-          </PropertyField>
-
-          <PropertyField label="Repeat Animation">
-            <Switch data-testid="switch-repeat-animation" />
-          </PropertyField>
+          )}
         </TabsContent>
 
         <TabsContent value="advanced" className="space-y-4">

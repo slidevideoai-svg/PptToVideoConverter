@@ -36,6 +36,7 @@ import { Link } from "wouter";
 import SlideCanvas, { type FabricObjectWithId } from "@/components/slide-canvas";
 import ExportModal from "@/components/export-modal";
 import TimelineEditor from "@/components/timeline-editor";
+import PropertiesPanel from "@/components/properties-panel";
 import type { Project, Slide, SlideElement } from "@/lib/types";
 import { useCollaboration } from "@/contexts/collaboration-context";
 import { UserPresence } from "@/components/collaboration/user-presence";
@@ -691,90 +692,40 @@ export default function SlideEditor() {
             </TabsContent>
             
             <TabsContent value="properties" className="p-4">
-              <div className="space-y-4">
-                {selectedElement ? (
-                  <div>
-                    <h4 className="font-semibold mb-2">Element Properties</h4>
-                    <div className="space-y-2">
-                      <div>
-                        <label className="text-sm font-medium">Position</label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="text-xs text-muted-foreground">X</label>
-                            <input 
-                              type="number" 
-                              className="w-full px-2 py-1 border rounded text-sm"
-                              data-testid="input-element-x"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-xs text-muted-foreground">Y</label>
-                            <input 
-                              type="number" 
-                              className="w-full px-2 py-1 border rounded text-sm"
-                              data-testid="input-element-y"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                      <div>
-                        <label className="text-sm font-medium">Size</label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="text-xs text-muted-foreground">Width</label>
-                            <input 
-                              type="number" 
-                              className="w-full px-2 py-1 border rounded text-sm"
-                              data-testid="input-element-width"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-xs text-muted-foreground">Height</label>
-                            <input 
-                              type="number" 
-                              className="w-full px-2 py-1 border rounded text-sm"
-                              data-testid="input-element-height"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ) : selectedSlide ? (
-                  <div>
-                    <h4 className="font-semibold mb-2">Slide Properties</h4>
-                    <div className="space-y-2">
-                      <div>
-                        <label className="text-sm font-medium">Duration</label>
-                        <input 
-                          type="number" 
-                          className="w-full px-2 py-1 border rounded text-sm mt-1"
-                          defaultValue={slides?.find(s => s.id === selectedSlide)?.duration || 5}
-                          data-testid="input-slide-duration"
-                        />
-                        <span className="text-xs text-muted-foreground">seconds</span>
-                      </div>
-                      <div>
-                        <label className="text-sm font-medium">Transition</label>
-                        <select 
-                          className="w-full px-2 py-1 border rounded text-sm mt-1"
-                          data-testid="select-slide-transition"
-                        >
-                          <option value="fade">Fade</option>
-                          <option value="slide">Slide</option>
-                          <option value="wipe">Wipe</option>
-                          <option value="zoom">Zoom</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-center text-muted-foreground">
-                    <Settings className="h-12 w-12 mx-auto mb-2" />
-                    <p>Select a slide or element to edit properties</p>
-                  </div>
-                )}
-              </div>
+              <PropertiesPanel
+                selectedElement={elements?.find(e => e.id === selectedElement) || null}
+                selectedSlide={slides?.find(s => s.id === selectedSlide) || null}
+                currentFrame={currentFrame}
+                projectFPS={30} // TODO: Get from timeline data
+                onElementUpdate={(updates) => {
+                  if (selectedElement) {
+                    handleElementUpdate(selectedElement, updates);
+                  }
+                }}
+                onSlideUpdate={(updates) => {
+                  if (selectedSlide) {
+                    // TODO: Implement slide update
+                    console.log('Slide update:', updates);
+                  }
+                }}
+                onElementDelete={() => {
+                  if (selectedElement) {
+                    handleElementDelete(selectedElement);
+                  }
+                }}
+                onElementDuplicate={() => {
+                  // TODO: Implement element duplication
+                  console.log('Element duplicate requested');
+                }}
+                onElementLock={(locked) => {
+                  // TODO: Implement element locking
+                  console.log('Element lock:', locked);
+                }}
+                onElementVisibility={(visible) => {
+                  // TODO: Implement element visibility
+                  console.log('Element visibility:', visible);
+                }}
+              />
             </TabsContent>
           </Tabs>
         </div>

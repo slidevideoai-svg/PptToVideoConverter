@@ -159,4 +159,24 @@
   .font-heading {
     font-family: var(--font-heading);
   }
+
+  /* Text Animation CSS */
+  @keyframes blink {
+    0%, 50% { opacity: 1; }
+    51%, 100% { opacity: 0; }
+  }
+
+  @keyframes typewriter-cursor {
+    0%, 50% { opacity: 1; }
+    51%, 100% { opacity: 0; }
+  }
+
+  .text-animation-preview {
+    overflow: hidden;
+    position: relative;
+  }
+
+  .gsap-animation {
+    will-change: transform, opacity, filter;
+  }
 }
