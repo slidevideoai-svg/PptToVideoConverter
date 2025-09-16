@@ -1,7 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage, ValidationError } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema, insertTimelineSchema, updateTimelineSchema, insertSceneSchema, updateSceneSchema, insertLayerSchema, updateLayerSchema, insertVisualElementSchema, updateVisualElementSchema, insertAudioTrackSchema, updateAudioTrackSchema, insertKeyframeSchema, updateKeyframeSchema, insertAnimationCurveSchema, updateAnimationCurveSchema, insertTtsJobSchema, insertTtsConfigSchema, updateTtsConfigSchema } from "@shared/schema";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema, insertTimelineSchema, updateTimelineSchema, insertSceneSchema, updateSceneSchema, insertLayerSchema, updateLayerSchema, insertVisualElementSchema, updateVisualElementSchema, insertAudioTrackSchema, updateAudioTrackSchema, insertKeyframeSchema, updateKeyframeSchema, insertAnimationCurveSchema, updateAnimationCurveSchema, insertTtsJobSchema, insertTtsConfigSchema, updateTtsConfigSchema, insertRenderJobSchema, insertRenderPresetSchema, updateRenderPresetSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
@@ -11,6 +11,7 @@ import { notificationService } from "./notification-service";
 import { exportService } from "./export-service";
 import { ttsService } from "./tts-service";
 import elevenLabsService from "./elevenlabs-service";
+import { renderService } from "./render-service";
 
 // Extend Express Session interface to include user data
 declare module 'express-session' {
@@ -2965,6 +2966,289 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Failed to create batch TTS jobs:", error);
       res.status(500).json({ message: "Failed to create batch TTS jobs" });
+    }
+  });
+
+  // ========= REMOTION RENDER ROUTES =========
+
+  // Start render job for project
+  app.post("/api/projects/:projectId/render", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const projectId = req.params.projectId;
+      
+      // Validate project ownership
+      const project = await storage.getProject(projectId);
+      if (!project || project.userId !== userId) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      // Parse render settings
+      const renderSettings = insertRenderJobSchema.parse(req.body);
+      
+      // Create render job
+      const job = await renderService.createRenderJob(userId, projectId, renderSettings);
+      
+      res.status(201).json(job);
+    } catch (error: any) {
+      console.error("Failed to create render job:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid render settings", errors: error.errors });
+      }
+      res.status(500).json({ message: error.message || "Failed to create render job" });
+    }
+  });
+
+  // Get render job status
+  app.get("/api/render-jobs/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const job = await storage.getRenderJob(req.params.id);
+      
+      if (!job) {
+        return res.status(404).json({ message: "Render job not found" });
+      }
+      
+      // Check ownership
+      if (job.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      res.json(job);
+    } catch (error) {
+      console.error("Failed to get render job:", error);
+      res.status(500).json({ message: "Failed to get render job" });
+    }
+  });
+
+  // Get all render jobs for user
+  app.get("/api/render-jobs", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const { status, limit = 20, offset = 0 } = req.query;
+      
+      const jobs = await storage.getRenderJobsByUserId(userId, {
+        status: status as string,
+        limit: Number(limit),
+        offset: Number(offset),
+      });
+      
+      res.json(jobs);
+    } catch (error) {
+      console.error("Failed to get render jobs:", error);
+      res.status(500).json({ message: "Failed to get render jobs" });
+    }
+  });
+
+  // Get render jobs for project
+  app.get("/api/projects/:projectId/render-jobs", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const projectId = req.params.projectId;
+      
+      // Validate project ownership
+      const project = await storage.getProject(projectId);
+      if (!project || project.userId !== userId) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const jobs = await storage.getRenderJobsByProjectId(projectId);
+      res.json(jobs);
+    } catch (error) {
+      console.error("Failed to get project render jobs:", error);
+      res.status(500).json({ message: "Failed to get project render jobs" });
+    }
+  });
+
+  // Download rendered video
+  app.get("/api/render-jobs/:id/download", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const job = await storage.getRenderJob(req.params.id);
+      
+      if (!job) {
+        return res.status(404).json({ message: "Render job not found" });
+      }
+      
+      // Check ownership
+      if (job.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      if (job.status !== "completed") {
+        return res.status(400).json({ message: "Render not complete" });
+      }
+      
+      // Get file path
+      const filePath = await renderService.getRenderJobFilePath(job.id);
+      if (!filePath) {
+        return res.status(404).json({ message: "Rendered file not found" });
+      }
+      
+      // Send file with appropriate headers
+      const fileName = `${job.projectId}_render.${job.format}`;
+      res.download(filePath, fileName);
+    } catch (error) {
+      console.error("Failed to download render:", error);
+      res.status(500).json({ message: "Failed to download render" });
+    }
+  });
+
+  // Get render job progress via SSE
+  app.get("/api/render-jobs/:id/progress", requireAuth, async (req, res) => {
+    const userId = getCurrentUserId(req)!;
+    const jobId = req.params.id;
+    
+    // Validate job ownership
+    const job = await storage.getRenderJob(jobId);
+    if (!job || job.userId !== userId) {
+      return res.status(404).json({ message: "Render job not found" });
+    }
+    
+    // Set up SSE
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      "Connection": "keep-alive",
+    });
+    
+    // Send initial status
+    res.write(`data: ${JSON.stringify(job)}\n\n`);
+    
+    // Register progress callback
+    renderService.registerProgressCallback(jobId, (progress) => {
+      res.write(`data: ${JSON.stringify({ ...job, progress })}\n\n`);
+    });
+    
+    // Poll for updates
+    const interval = setInterval(async () => {
+      const updatedJob = await storage.getRenderJob(jobId);
+      if (updatedJob) {
+        res.write(`data: ${JSON.stringify(updatedJob)}\n\n`);
+        
+        if (updatedJob.status === "completed" || updatedJob.status === "failed") {
+          clearInterval(interval);
+          renderService.unregisterProgressCallback(jobId);
+          res.end();
+        }
+      }
+    }, 1000);
+    
+    // Clean up on disconnect
+    req.on("close", () => {
+      clearInterval(interval);
+      renderService.unregisterProgressCallback(jobId);
+    });
+  });
+
+  // Cancel render job
+  app.delete("/api/render-jobs/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const job = await storage.getRenderJob(req.params.id);
+      
+      if (!job) {
+        return res.status(404).json({ message: "Render job not found" });
+      }
+      
+      // Check ownership
+      if (job.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      if (job.status === "completed" || job.status === "failed") {
+        return res.status(400).json({ message: "Cannot cancel completed job" });
+      }
+      
+      await renderService.cancelRenderJob(job.id);
+      res.json({ message: "Render job cancelled" });
+    } catch (error) {
+      console.error("Failed to cancel render job:", error);
+      res.status(500).json({ message: "Failed to cancel render job" });
+    }
+  });
+
+  // Get render presets
+  app.get("/api/render-presets", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const presets = await storage.getRenderPresets(userId);
+      res.json(presets);
+    } catch (error) {
+      console.error("Failed to get render presets:", error);
+      res.status(500).json({ message: "Failed to get render presets" });
+    }
+  });
+
+  // Create render preset
+  app.post("/api/render-presets", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const presetData = insertRenderPresetSchema.parse(req.body);
+      
+      const preset = await storage.createRenderPreset({
+        ...presetData,
+        userId,
+      });
+      
+      res.status(201).json(preset);
+    } catch (error: any) {
+      console.error("Failed to create render preset:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid preset data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create render preset" });
+    }
+  });
+
+  // Update render preset
+  app.put("/api/render-presets/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const preset = await storage.getRenderPreset(req.params.id);
+      
+      if (!preset) {
+        return res.status(404).json({ message: "Preset not found" });
+      }
+      
+      // Check ownership
+      if (preset.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = updateRenderPresetSchema.parse(req.body);
+      const updatedPreset = await storage.updateRenderPreset(req.params.id, updates);
+      
+      res.json(updatedPreset);
+    } catch (error: any) {
+      console.error("Failed to update render preset:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid preset data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update render preset" });
+    }
+  });
+
+  // Delete render preset
+  app.delete("/api/render-presets/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const preset = await storage.getRenderPreset(req.params.id);
+      
+      if (!preset) {
+        return res.status(404).json({ message: "Preset not found" });
+      }
+      
+      // Check ownership
+      if (preset.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteRenderPreset(req.params.id);
+      res.json({ message: "Preset deleted" });
+    } catch (error) {
+      console.error("Failed to delete render preset:", error);
+      res.status(500).json({ message: "Failed to delete render preset" });
     }
   });
 

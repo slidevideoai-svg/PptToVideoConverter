@@ -1,5 +1,5 @@
-import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig, type Timeline, type InsertTimeline, type UpdateTimeline, type Scene, type InsertScene, type UpdateScene, type Layer, type InsertLayer, type UpdateLayer, type VisualElement, type InsertVisualElement, type UpdateVisualElement, type AudioTrack, type InsertAudioTrack, type UpdateAudioTrack, type Keyframe, type InsertKeyframe, type UpdateKeyframe, type AnimationCurve, type InsertAnimationCurve, type UpdateAnimationCurve, type TtsVoice, type InsertTtsVoice, type UpdateTtsVoice, type TtsJob, type InsertTtsJob, type UpdateTtsJob, type TtsCache, type InsertTtsCache, type UpdateTtsCache, type TtsConfig, type InsertTtsConfig, type UpdateTtsConfig } from "@shared/schema";
-import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs, timelines, scenes, layers, visualElements, audioTracks, keyframes, animationCurves, ttsVoices, ttsJobs, ttsCache, ttsConfigs } from "@shared/schema";
+import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig, type Timeline, type InsertTimeline, type UpdateTimeline, type Scene, type InsertScene, type UpdateScene, type Layer, type InsertLayer, type UpdateLayer, type VisualElement, type InsertVisualElement, type UpdateVisualElement, type AudioTrack, type InsertAudioTrack, type UpdateAudioTrack, type Keyframe, type InsertKeyframe, type UpdateKeyframe, type AnimationCurve, type InsertAnimationCurve, type UpdateAnimationCurve, type TtsVoice, type InsertTtsVoice, type UpdateTtsVoice, type TtsJob, type InsertTtsJob, type UpdateTtsJob, type TtsCache, type InsertTtsCache, type UpdateTtsCache, type TtsConfig, type InsertTtsConfig, type UpdateTtsConfig, type RenderJob, type InsertRenderJob, type UpdateRenderJob, type RenderPreset, type InsertRenderPreset, type UpdateRenderPreset, type RenderCache, type InsertRenderCache, type UpdateRenderCache } from "@shared/schema";
+import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs, timelines, scenes, layers, visualElements, audioTracks, keyframes, animationCurves, ttsVoices, ttsJobs, ttsCache, ttsConfigs, renderJobs, renderPresets, renderCache } from "@shared/schema";
 import { db } from "./db";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -161,6 +161,37 @@ export interface IStorage {
   createTtsConfig(config: InsertTtsConfig & { userId: string; projectId?: string }): Promise<TtsConfig>;
   updateTtsConfig(id: string, updates: UpdateTtsConfig): Promise<TtsConfig | undefined>;
   deleteTtsConfig(id: string): Promise<boolean>;
+
+  // ========= REMOTION RENDER OPERATIONS =========
+  
+  // Render Job operations
+  getRenderJob(id: string): Promise<RenderJob | undefined>;
+  getRenderJobsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<RenderJob[]>;
+  getRenderJobsByProjectId(projectId: string): Promise<RenderJob[]>;
+  getRenderJobsByTimelineId(timelineId: string): Promise<RenderJob[]>;
+  getRenderJobsByStatus(status: string): Promise<RenderJob[]>;
+  createRenderJob(job: InsertRenderJob & { userId: string; projectId: string; timelineId?: string }): Promise<RenderJob>;
+  updateRenderJob(id: string, updates: UpdateRenderJob): Promise<RenderJob | undefined>;
+  deleteRenderJob(id: string): Promise<boolean>;
+  getActiveRenderJobs(): Promise<RenderJob[]>;
+  
+  // Render Preset operations
+  getRenderPreset(id: string): Promise<RenderPreset | undefined>;
+  getRenderPresets(userId?: string): Promise<RenderPreset[]>;
+  getRenderPresetsByCategory(category: string): Promise<RenderPreset[]>;
+  createRenderPreset(preset: InsertRenderPreset & { userId: string }): Promise<RenderPreset>;
+  updateRenderPreset(id: string, updates: UpdateRenderPreset): Promise<RenderPreset | undefined>;
+  deleteRenderPreset(id: string): Promise<boolean>;
+  getDefaultRenderPreset(): Promise<RenderPreset | undefined>;
+  
+  // Render Cache operations
+  getRenderCache(id: string): Promise<RenderCache | undefined>;
+  getRenderCacheByCacheKey(cacheKey: string): Promise<RenderCache | undefined>;
+  getRenderCacheByProjectId(projectId: string): Promise<RenderCache[]>;
+  createRenderCache(cache: InsertRenderCache & { projectId: string }): Promise<RenderCache>;
+  updateRenderCache(id: string, updates: UpdateRenderCache): Promise<RenderCache | undefined>;
+  deleteRenderCache(id: string): Promise<boolean>;
+  cleanExpiredRenderCache(): Promise<number>;
 }
 
 // Legacy MemStorage removed - using DatabaseStorage now
@@ -1483,6 +1514,165 @@ export class DatabaseStorage implements IStorage {
   async deleteTtsConfig(id: string): Promise<boolean> {
     const result = await db.delete(ttsConfigs).where(eq(ttsConfigs.id, id));
     return (result.rowCount ?? 0) > 0;
+  }
+
+  // ========= REMOTION RENDER OPERATIONS IMPLEMENTATION =========
+  
+  // Render Job operations
+  async getRenderJob(id: string): Promise<RenderJob | undefined> {
+    const [job] = await db.select().from(renderJobs).where(eq(renderJobs.id, id));
+    return job || undefined;
+  }
+
+  async getRenderJobsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<RenderJob[]> {
+    let query = db.select().from(renderJobs).where(eq(renderJobs.userId, userId));
+    
+    if (options?.status) {
+      query = query.where(and(eq(renderJobs.userId, userId), eq(renderJobs.status, options.status))) as any;
+    }
+    
+    query = query.orderBy(desc(renderJobs.createdAt)) as any;
+    
+    if (options?.limit) {
+      query = query.limit(options.limit) as any;
+    }
+    
+    if (options?.offset) {
+      query = query.offset(options.offset) as any;
+    }
+    
+    return await query;
+  }
+
+  async getRenderJobsByProjectId(projectId: string): Promise<RenderJob[]> {
+    return await db.select().from(renderJobs)
+      .where(eq(renderJobs.projectId, projectId))
+      .orderBy(desc(renderJobs.createdAt));
+  }
+
+  async getRenderJobsByTimelineId(timelineId: string): Promise<RenderJob[]> {
+    return await db.select().from(renderJobs)
+      .where(eq(renderJobs.timelineId, timelineId))
+      .orderBy(desc(renderJobs.createdAt));
+  }
+
+  async getRenderJobsByStatus(status: string): Promise<RenderJob[]> {
+    return await db.select().from(renderJobs)
+      .where(eq(renderJobs.status, status))
+      .orderBy(desc(renderJobs.createdAt));
+  }
+
+  async createRenderJob(job: InsertRenderJob & { userId: string; projectId: string; timelineId?: string }): Promise<RenderJob> {
+    const [result] = await db.insert(renderJobs).values(job as any).returning();
+    return result as RenderJob;
+  }
+
+  async updateRenderJob(id: string, updates: UpdateRenderJob): Promise<RenderJob | undefined> {
+    const [result] = await db.update(renderJobs)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(renderJobs.id, id))
+      .returning();
+    return result as RenderJob | undefined;
+  }
+
+  async deleteRenderJob(id: string): Promise<boolean> {
+    const result = await db.delete(renderJobs).where(eq(renderJobs.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async getActiveRenderJobs(): Promise<RenderJob[]> {
+    return await db.select().from(renderJobs)
+      .where(sql`${renderJobs.status} IN ('pending', 'queued', 'rendering')`)
+      .orderBy(desc(renderJobs.priority), renderJobs.createdAt);
+  }
+  
+  // Render Preset operations
+  async getRenderPreset(id: string): Promise<RenderPreset | undefined> {
+    const [preset] = await db.select().from(renderPresets).where(eq(renderPresets.id, id));
+    return preset || undefined;
+  }
+
+  async getRenderPresets(userId?: string): Promise<RenderPreset[]> {
+    if (userId) {
+      return await db.select().from(renderPresets)
+        .where(sql`${renderPresets.userId} = ${userId} OR ${renderPresets.isPublic} = true`)
+        .orderBy(desc(renderPresets.useCount));
+    }
+    return await db.select().from(renderPresets)
+      .where(eq(renderPresets.isPublic, true))
+      .orderBy(desc(renderPresets.useCount));
+  }
+
+  async getRenderPresetsByCategory(category: string): Promise<RenderPreset[]> {
+    return await db.select().from(renderPresets)
+      .where(eq(renderPresets.category, category))
+      .orderBy(desc(renderPresets.useCount));
+  }
+
+  async createRenderPreset(preset: InsertRenderPreset & { userId: string }): Promise<RenderPreset> {
+    const [result] = await db.insert(renderPresets).values(preset as any).returning();
+    return result as RenderPreset;
+  }
+
+  async updateRenderPreset(id: string, updates: UpdateRenderPreset): Promise<RenderPreset | undefined> {
+    const [result] = await db.update(renderPresets)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(renderPresets.id, id))
+      .returning();
+    return result as RenderPreset | undefined;
+  }
+
+  async deleteRenderPreset(id: string): Promise<boolean> {
+    const result = await db.delete(renderPresets).where(eq(renderPresets.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async getDefaultRenderPreset(): Promise<RenderPreset | undefined> {
+    const [preset] = await db.select().from(renderPresets)
+      .where(eq(renderPresets.isDefault, true))
+      .limit(1);
+    return preset || undefined;
+  }
+  
+  // Render Cache operations
+  async getRenderCache(id: string): Promise<RenderCache | undefined> {
+    const [cache] = await db.select().from(renderCache).where(eq(renderCache.id, id));
+    return cache || undefined;
+  }
+
+  async getRenderCacheByCacheKey(cacheKey: string): Promise<RenderCache | undefined> {
+    const [cache] = await db.select().from(renderCache).where(eq(renderCache.cacheKey, cacheKey));
+    return cache || undefined;
+  }
+
+  async getRenderCacheByProjectId(projectId: string): Promise<RenderCache[]> {
+    return await db.select().from(renderCache)
+      .where(eq(renderCache.projectId, projectId))
+      .orderBy(desc(renderCache.createdAt));
+  }
+
+  async createRenderCache(cache: InsertRenderCache & { projectId: string }): Promise<RenderCache> {
+    const [result] = await db.insert(renderCache).values(cache as any).returning();
+    return result as RenderCache;
+  }
+
+  async updateRenderCache(id: string, updates: UpdateRenderCache): Promise<RenderCache | undefined> {
+    const [result] = await db.update(renderCache)
+      .set(updates as any)
+      .where(eq(renderCache.id, id))
+      .returning();
+    return result as RenderCache | undefined;
+  }
+
+  async deleteRenderCache(id: string): Promise<boolean> {
+    const result = await db.delete(renderCache).where(eq(renderCache.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async cleanExpiredRenderCache(): Promise<number> {
+    const result = await db.delete(renderCache)
+      .where(sql`${renderCache.expiresAt} < NOW()`);
+    return result.rowCount ?? 0;
   }
 }
 

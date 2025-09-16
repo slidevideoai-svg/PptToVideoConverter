@@ -36,6 +36,7 @@ import { Link } from "wouter";
 import SlideCanvas, { type FabricObjectWithId } from "@/components/slide-canvas";
 import ExportModal from "@/components/export-modal";
 import TimelineEditor from "@/components/timeline-editor";
+import RenderPanel from "@/components/render-panel";
 import PropertiesPanel from "@/components/properties-panel";
 import type { Project, Slide, SlideElement } from "@/lib/types";
 import { useCollaboration } from "@/contexts/collaboration-context";
@@ -56,6 +57,7 @@ export default function SlideEditor() {
   const [zoom, setZoom] = useState(100);
   const [showCollaborationPanel, setShowCollaborationPanel] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [showRenderPanel, setShowRenderPanel] = useState(false);
   const [activeTab, setActiveTab] = useState<"canvas" | "timeline">("canvas");
   const [reuseJobSettings, setReuseJobSettings] = useState<TtsJob | null>(null);
   const { toast } = useToast();
@@ -483,6 +485,23 @@ export default function SlideEditor() {
                 </TabsList>
 
                 <div className="flex items-center gap-2">
+                  {/* Render Button */}
+                  {project && (
+                    <RenderPanel 
+                      projectId={projectId}
+                      projectName={project.name}
+                      onRenderComplete={(job) => {
+                        toast({
+                          title: "Render Complete",
+                          description: "Your video is ready for download",
+                        });
+                        queryClient.invalidateQueries({ 
+                          queryKey: ["/api/projects", projectId, "render-jobs"] 
+                        });
+                      }}
+                    />
+                  )}
+                  
                   {/* Export Button */}
                   {project?.status === 'completed' && (
                     <Button 

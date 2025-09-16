@@ -1196,3 +1196,257 @@ export type UpdateTtsCache = z.infer<typeof updateTtsCacheSchema>;
 export type TtsConfig = typeof ttsConfigs.$inferSelect;
 export type InsertTtsConfig = z.infer<typeof insertTtsConfigSchema>;
 export type UpdateTtsConfig = z.infer<typeof updateTtsConfigSchema>;
+
+// ========= REMOTION VIDEO RENDERING SCHEMA =========
+
+// Render Jobs table for video rendering queue
+export const renderJobs = pgTable("render_jobs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  projectId: varchar("project_id").references(() => projects.id),
+  timelineId: varchar("timeline_id").references(() => timelines.id),
+  
+  // Job Configuration
+  jobType: text("job_type").notNull().default("full"), // full, preview, section
+  priority: integer("priority").notNull().default(0), // 0=normal, 1=high, 2=urgent
+  
+  // Render Settings
+  resolution: text("resolution").notNull().default("1920x1080"), // 1280x720, 1920x1080, 3840x2160
+  fps: integer("fps").notNull().default(30), // 24, 30, 60
+  format: text("format").notNull().default("mp4"), // mp4, webm, mov
+  codec: text("codec").notNull().default("h264"), // h264, h265, vp9
+  quality: text("quality").notNull().default("high"), // low, medium, high, ultra
+  compressionLevel: integer("compression_level").default(23), // CRF value for h264/h265
+  
+  // Audio Settings
+  audioCodec: text("audio_codec").default("aac"), // aac, mp3, opus
+  audioBitrate: integer("audio_bitrate").default(192), // kbps
+  audioSampleRate: integer("audio_sample_rate").default(44100), // Hz
+  
+  // Render Range (optional)
+  startFrame: integer("start_frame"),
+  endFrame: integer("end_frame"),
+  startTime: decimal("start_time"), // in seconds
+  endTime: decimal("end_time"), // in seconds
+  
+  // Job Status
+  status: text("status").notNull().default("pending"), // pending, queued, rendering, completed, failed, cancelled
+  progress: integer("progress").notNull().default(0), // 0-100
+  currentFrame: integer("current_frame").default(0),
+  totalFrames: integer("total_frames"),
+  estimatedTimeRemaining: integer("estimated_time_remaining"), // in seconds
+  
+  // Output
+  outputUrl: text("output_url"),
+  outputSize: integer("output_size"), // file size in bytes
+  thumbnailUrl: text("thumbnail_url"),
+  previewUrl: text("preview_url"), // low-res preview
+  duration: decimal("duration"), // final duration in seconds
+  
+  // Performance Metrics
+  renderStartedAt: timestamp("render_started_at"),
+  renderCompletedAt: timestamp("render_completed_at"),
+  totalRenderTime: integer("total_render_time"), // in seconds
+  framesPerSecond: decimal("frames_per_second"), // avg render speed
+  cpuUsage: decimal("cpu_usage"), // average CPU usage
+  memoryUsage: decimal("memory_usage"), // peak memory usage in MB
+  
+  // Error Handling
+  errorMessage: text("error_message"),
+  errorStack: text("error_stack"),
+  retryCount: integer("retry_count").default(0),
+  maxRetries: integer("max_retries").default(3),
+  
+  // Caching
+  cacheKey: text("cache_key"), // hash of project state for cache validation
+  usedCache: boolean("used_cache").default(false),
+  cacheHitRate: decimal("cache_hit_rate"), // percentage of frames from cache
+  
+  // Metadata
+  metadata: json("metadata").$type<{
+    remotionVersion?: string;
+    ffmpegVersion?: string;
+    nodeVersion?: string;
+    serverInfo?: Record<string, any>;
+    renderSettings?: Record<string, any>;
+    audioTracks?: Array<{ id: string; url: string; volume: number }>;
+    usedAssets?: Array<{ type: string; url: string; size: number }>;
+  }>(),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Render Presets table for saved render configurations
+export const renderPresets = pgTable("render_presets", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  
+  name: text("name").notNull(),
+  description: text("description"),
+  category: text("category").default("custom"), // youtube, instagram, tiktok, custom
+  
+  // Preset Settings (same as renderJobs)
+  resolution: text("resolution").notNull(),
+  fps: integer("fps").notNull(),
+  format: text("format").notNull(),
+  codec: text("codec").notNull(),
+  quality: text("quality").notNull(),
+  compressionLevel: integer("compression_level"),
+  audioCodec: text("audio_codec"),
+  audioBitrate: integer("audio_bitrate"),
+  audioSampleRate: integer("audio_sample_rate"),
+  
+  // Usage Stats
+  useCount: integer("use_count").default(0),
+  lastUsedAt: timestamp("last_used_at"),
+  
+  isPublic: boolean("is_public").default(false),
+  isDefault: boolean("is_default").default(false),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Render Assets Cache table for caching rendered segments
+export const renderCache = pgTable("render_cache", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  projectId: varchar("project_id").references(() => projects.id),
+  
+  cacheKey: text("cache_key").notNull().unique(), // hash of content + settings
+  cacheType: text("cache_type").notNull(), // frame, segment, audio_mix
+  
+  // Cache Location
+  fileUrl: text("file_url").notNull(),
+  fileSize: integer("file_size").notNull(),
+  
+  // Cache Metadata
+  startFrame: integer("start_frame"),
+  endFrame: integer("end_frame"),
+  resolution: text("resolution"),
+  fps: integer("fps"),
+  format: text("format"),
+  
+  // Usage Stats
+  hitCount: integer("hit_count").default(0),
+  lastAccessedAt: timestamp("last_accessed_at"),
+  expiresAt: timestamp("expires_at"),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Render Job schemas
+export const insertRenderJobSchema = createInsertSchema(renderJobs).pick({
+  jobType: true,
+  priority: true,
+  resolution: true,
+  fps: true,
+  format: true,
+  codec: true,
+  quality: true,
+  compressionLevel: true,
+  audioCodec: true,
+  audioBitrate: true,
+  audioSampleRate: true,
+  startFrame: true,
+  endFrame: true,
+  startTime: true,
+  endTime: true,
+  maxRetries: true,
+});
+
+export const updateRenderJobSchema = createInsertSchema(renderJobs).pick({
+  status: true,
+  progress: true,
+  currentFrame: true,
+  totalFrames: true,
+  estimatedTimeRemaining: true,
+  outputUrl: true,
+  outputSize: true,
+  thumbnailUrl: true,
+  previewUrl: true,
+  duration: true,
+  renderStartedAt: true,
+  renderCompletedAt: true,
+  totalRenderTime: true,
+  framesPerSecond: true,
+  cpuUsage: true,
+  memoryUsage: true,
+  errorMessage: true,
+  errorStack: true,
+  retryCount: true,
+  cacheKey: true,
+  usedCache: true,
+  cacheHitRate: true,
+  metadata: true,
+}).partial();
+
+// Render Preset schemas
+export const insertRenderPresetSchema = createInsertSchema(renderPresets).pick({
+  name: true,
+  description: true,
+  category: true,
+  resolution: true,
+  fps: true,
+  format: true,
+  codec: true,
+  quality: true,
+  compressionLevel: true,
+  audioCodec: true,
+  audioBitrate: true,
+  audioSampleRate: true,
+  isPublic: true,
+  isDefault: true,
+});
+
+export const updateRenderPresetSchema = createInsertSchema(renderPresets).pick({
+  name: true,
+  description: true,
+  category: true,
+  resolution: true,
+  fps: true,
+  format: true,
+  codec: true,
+  quality: true,
+  compressionLevel: true,
+  audioCodec: true,
+  audioBitrate: true,
+  audioSampleRate: true,
+  useCount: true,
+  lastUsedAt: true,
+  isPublic: true,
+  isDefault: true,
+}).partial();
+
+// Render Cache schemas
+export const insertRenderCacheSchema = createInsertSchema(renderCache).pick({
+  cacheKey: true,
+  cacheType: true,
+  fileUrl: true,
+  fileSize: true,
+  startFrame: true,
+  endFrame: true,
+  resolution: true,
+  fps: true,
+  format: true,
+  expiresAt: true,
+});
+
+export const updateRenderCacheSchema = createInsertSchema(renderCache).pick({
+  hitCount: true,
+  lastAccessedAt: true,
+  expiresAt: true,
+}).partial();
+
+// Type exports
+export type RenderJob = typeof renderJobs.$inferSelect;
+export type InsertRenderJob = z.infer<typeof insertRenderJobSchema>;
+export type UpdateRenderJob = z.infer<typeof updateRenderJobSchema>;
+
+export type RenderPreset = typeof renderPresets.$inferSelect;
+export type InsertRenderPreset = z.infer<typeof insertRenderPresetSchema>;
+export type UpdateRenderPreset = z.infer<typeof updateRenderPresetSchema>;
+
+export type RenderCache = typeof renderCache.$inferSelect;
+export type InsertRenderCache = z.infer<typeof insertRenderCacheSchema>;
+export type UpdateRenderCache = z.infer<typeof updateRenderCacheSchema>;
