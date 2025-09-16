@@ -4,15 +4,15 @@
 @tailwind utilities;
 
 :root {
-  --background: hsl(212, 12%, 97%);
-  --foreground: hsl(213, 31%, 21%);
+  --background: hsl(220, 13%, 97%);
+  --foreground: hsl(220, 9%, 21%);
   --card: hsl(0, 0%, 100%);
-  --card-foreground: hsl(213, 31%, 21%);
+  --card-foreground: hsl(220, 9%, 21%);
   --popover: hsl(0, 0%, 100%);
-  --popover-foreground: hsl(213, 31%, 21%);
+  --popover-foreground: hsl(220, 9%, 21%);
   --primary: hsl(252, 56%, 65%);
   --primary-foreground: hsl(0, 0%, 100%);
-  --secondary: hsl(178, 93%, 39%);
+  --secondary: hsl(178, 100%, 39%);
   --secondary-foreground: hsl(0, 0%, 100%);
   --muted: hsl(211, 13%, 84%);
   --muted-foreground: hsl(213, 19%, 46%);

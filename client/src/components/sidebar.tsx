@@ -108,9 +108,9 @@ export default function Sidebar() {
           
           return (
             <Link key={item.href} href={item.href}>
-              <a
+              <div
                 className={cn(
-                  "flex items-center space-x-3 px-4 py-3 rounded-lg transition-all",
+                  "flex items-center space-x-3 px-4 py-3 rounded-lg transition-all cursor-pointer",
                   isActive 
                     ? "sidebar-active text-primary" 
                     : "hover:bg-muted text-muted-foreground hover:text-foreground"
@@ -119,7 +119,7 @@ export default function Sidebar() {
               >
                 <Icon className="h-5 w-5" />
                 <span className="font-medium">{item.label}</span>
-              </a>
+              </div>
             </Link>
           );
         })}
