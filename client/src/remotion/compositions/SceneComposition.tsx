@@ -25,6 +25,9 @@ export const SceneComposition: React.FC<SceneCompositionProps> = ({
 }) => {
   const frame = useCurrentFrame();
   
+  // Calculate scene-relative frame for proper element timing
+  const sceneLocalFrame = frame - startFrame;
+  
   if (!scene || !scene.layers) {
     return (
       <AbsoluteFill style={{ backgroundColor: "transparent" }}>
@@ -74,18 +77,22 @@ export const SceneComposition: React.FC<SceneCompositionProps> = ({
           >
             {/* Render visual elements in the layer */}
             {layer.visualElements?.map((element: any) => {
-              // Check if element is within its timeline
+              const elementStartFrame = element.startFrame || 0;
+              const elementEndFrame = element.endFrame || scene.duration;
+              const elementLocalFrame = sceneLocalFrame - elementStartFrame;
+              
+              // Check if element is within its timeline (scene-relative)
               if (
-                frame < (element.startFrame || 0) ||
-                frame > (element.endFrame || scene.duration)
+                sceneLocalFrame < elementStartFrame ||
+                sceneLocalFrame > elementEndFrame
               ) {
                 return null;
               }
 
-              // Apply keyframe animations
+              // Apply keyframe animations using element-relative frame
               const animatedStyle = applyKeyframes(
                 element,
-                frame,
+                elementLocalFrame,
                 renderSettings.fps
               );
 
@@ -97,7 +104,7 @@ export const SceneComposition: React.FC<SceneCompositionProps> = ({
                       key={element.id}
                       element={element}
                       style={animatedStyle}
-                      frame={frame}
+                      frame={elementLocalFrame}
                     />
                   );
                   
@@ -107,7 +114,7 @@ export const SceneComposition: React.FC<SceneCompositionProps> = ({
                       key={element.id}
                       element={element}
                       style={animatedStyle}
-                      frame={frame}
+                      frame={elementLocalFrame}
                     />
                   );
                   
@@ -117,7 +124,7 @@ export const SceneComposition: React.FC<SceneCompositionProps> = ({
                       key={element.id}
                       element={element}
                       style={animatedStyle}
-                      frame={frame}
+                      frame={elementLocalFrame}
                     />
                   );
                   
@@ -127,8 +134,8 @@ export const SceneComposition: React.FC<SceneCompositionProps> = ({
                       key={element.id}
                       element={element}
                       style={animatedStyle}
-                      frame={frame}
-                      startFrame={element.startFrame || 0}
+                      frame={elementLocalFrame}
+                      startFrame={elementStartFrame}
                     />
                   );
                   
@@ -142,40 +149,56 @@ export const SceneComposition: React.FC<SceneCompositionProps> = ({
 
       {/* Scene audio tracks */}
       {scene.audioTracks?.map((track: any) => {
-        // Apply fade in/out
-        const trackFrame = frame - (track.startFrame || 0);
-        const trackDuration = (track.endFrame || scene.duration) - (track.startFrame || 0);
+        const trackStartFrame = track.startFrame || 0;
+        const trackDuration = (track.endFrame || scene.duration) - trackStartFrame;
         
-        let volume = track.volume || 1;
-        
-        // Apply fade in
-        if (track.fadeIn && trackFrame < track.fadeIn) {
-          volume *= interpolate(
-            trackFrame,
-            [0, track.fadeIn],
-            [0, 1],
-            { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-          );
-        }
-        
-        // Apply fade out
-        if (track.fadeOut && trackFrame > trackDuration - track.fadeOut) {
-          volume *= interpolate(
-            trackFrame,
-            [trackDuration - track.fadeOut, trackDuration],
-            [1, 0],
-            { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-          );
+        // Skip tracks outside scene range
+        if (
+          trackStartFrame + trackDuration < startFrame ||
+          trackStartFrame > (endFrame || scene.duration)
+        ) {
+          return null;
         }
         
         return (
-          <Audio
+          <Sequence
             key={track.id}
-            src={track.url}
-            volume={volume}
-            startFrom={track.startFrame || 0}
-            endAt={track.endFrame}
-          />
+            from={trackStartFrame}
+            durationInFrames={trackDuration}
+            name={`Scene Audio ${track.id}`}
+          >
+            <Audio
+              src={track.url}
+              volume={(frame: number) => {
+                const trackLocalFrame = frame;
+                let volume = track.volume || 1;
+                
+                // Apply fade in
+                if (track.fadeIn && trackLocalFrame < track.fadeIn) {
+                  volume *= interpolate(
+                    trackLocalFrame,
+                    [0, track.fadeIn],
+                    [0, 1],
+                    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+                  );
+                }
+                
+                // Apply fade out
+                if (track.fadeOut && trackLocalFrame > trackDuration - track.fadeOut) {
+                  volume *= interpolate(
+                    trackLocalFrame,
+                    [trackDuration - track.fadeOut, trackDuration],
+                    [1, 0],
+                    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+                  );
+                }
+                
+                return volume;
+              }}
+              startFrom={track.trimStart || 0}
+              endAt={track.trimEnd}
+            />
+          </Sequence>
         );
       })}
     </AbsoluteFill>

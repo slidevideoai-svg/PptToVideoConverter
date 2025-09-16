@@ -99,15 +99,34 @@ export const MainComposition: React.FC<MainCompositionProps> = ({
       })}
 
       {/* Global audio tracks */}
-      {timeline.globalAudioTracks?.map((track: any) => (
-        <Audio
-          key={track.id}
-          src={track.url}
-          volume={track.volume || 1}
-          startFrom={track.startFrame || 0}
-          endAt={track.endFrame}
-        />
-      ))}
+      {timeline.globalAudioTracks?.map((track: any) => {
+        const trackStartFrame = track.startFrame || 0;
+        const trackDuration = (track.endFrame || totalDuration) - trackStartFrame;
+        
+        // Skip tracks outside render range
+        if (
+          trackStartFrame + trackDuration < renderRange.start ||
+          trackStartFrame > renderRange.end
+        ) {
+          return null;
+        }
+        
+        return (
+          <Sequence
+            key={track.id}
+            from={trackStartFrame}
+            durationInFrames={trackDuration}
+            name={`Audio Track ${track.id}`}
+          >
+            <Audio
+              src={track.url}
+              volume={track.volume || 1}
+              startFrom={track.trimStart || 0}
+              endAt={track.trimEnd}
+            />
+          </Sequence>
+        );
+      })}
 
       {/* Watermark or branding if needed */}
       {projectName && (
