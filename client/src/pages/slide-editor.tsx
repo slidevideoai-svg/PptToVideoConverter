@@ -43,6 +43,9 @@ import { UserPresence } from "@/components/collaboration/user-presence";
 import { CursorTracker } from "@/components/collaboration/cursor-tracker";
 import { ChangeIndicator } from "@/components/collaboration/change-indicator";
 import { ConflictResolver } from "@/components/collaboration/conflict-resolver";
+import { TTSPanel } from "@/components/tts-panel";
+import { TTSHistory } from "@/components/tts-history";
+import type { TtsJob } from "@shared/schema";
 
 export default function SlideEditor() {
   const [match, params] = useRoute<{ projectId: string }>("/projects/:projectId/editor");
@@ -54,6 +57,7 @@ export default function SlideEditor() {
   const [showCollaborationPanel, setShowCollaborationPanel] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [activeTab, setActiveTab] = useState<"canvas" | "timeline">("canvas");
+  const [reuseJobSettings, setReuseJobSettings] = useState<TtsJob | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const canvasContainerRef = useRef<HTMLDivElement>(null);
@@ -630,9 +634,10 @@ export default function SlideEditor() {
         {/* Right Panel - Properties & Library */}
         <div className="w-80 border-l bg-card">
           <Tabs defaultValue="elements" className="w-full">
-            <TabsList className="grid w-full grid-cols-2">
+            <TabsList className="grid w-full grid-cols-3">
               <TabsTrigger value="elements" data-testid="tab-elements">Elements</TabsTrigger>
               <TabsTrigger value="properties" data-testid="tab-properties">Properties</TabsTrigger>
+              <TabsTrigger value="narration" data-testid="tab-narration">Narration</TabsTrigger>
             </TabsList>
             
             <TabsContent value="elements" className="p-4">
@@ -726,6 +731,48 @@ export default function SlideEditor() {
                   console.log('Element visibility:', visible);
                 }}
               />
+            </TabsContent>
+
+            <TabsContent value="narration" className="p-0">
+              <div className="h-[calc(100vh-200px)] overflow-y-auto">
+                <div className="p-4 border-b">
+                  <TTSPanel
+                    projectId={projectId}
+                    sceneId={selectedSlide}
+                    reuseJobSettings={reuseJobSettings}
+                    onReuseComplete={() => setReuseJobSettings(null)}
+                    onAudioGenerated={(audioUrl, duration) => {
+                      // Audio will be automatically added to timeline via the TTS service
+                      toast({
+                        title: "Audio Generated",
+                        description: `Narration has been added to the timeline (${Math.round(duration)}s)`,
+                      });
+                      // Refresh timeline data to show new audio track
+                      queryClient.invalidateQueries({ queryKey: ["/api/scenes"] });
+                    }}
+                    className="border-0 shadow-none bg-transparent"
+                  />
+                </div>
+                
+                <div className="p-4">
+                  <TTSHistory
+                    projectId={projectId}
+                    sceneId={selectedSlide}
+                    onReuse={(job) => {
+                      setReuseJobSettings(job);
+                    }}
+                    onAddToTimeline={(audioUrl, duration, title) => {
+                      // Manually add audio to timeline if needed
+                      toast({
+                        title: "Added to Timeline",
+                        description: `${title} has been added to the timeline`,
+                      });
+                      queryClient.invalidateQueries({ queryKey: ["/api/scenes"] });
+                    }}
+                    className="border-0 shadow-none bg-transparent"
+                  />
+                </div>
+              </div>
             </TabsContent>
           </Tabs>
         </div>

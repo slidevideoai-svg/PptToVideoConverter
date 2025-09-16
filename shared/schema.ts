@@ -154,6 +154,157 @@ export const exportConfigs = pgTable("export_configs", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
+// ========= TEXT-TO-SPEECH SYSTEM SCHEMA =========
+
+// ElevenLabs Voices - Available voices from ElevenLabs API
+export const ttsVoices = pgTable("tts_voices", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  voiceId: text("voice_id").notNull().unique(), // ElevenLabs voice ID
+  name: text("name").notNull(),
+  description: text("description"),
+  category: text("category").notNull(), // male, female, child, elderly, etc.
+  language: text("language").notNull().default("en"),
+  accent: text("accent"), // american, british, australian, etc.
+  age: text("age"), // young, middle-aged, elderly
+  gender: text("gender"), // male, female, neutral
+  useCase: text("use_case"), // narration, conversation, entertainment
+  previewUrl: text("preview_url"), // sample audio URL
+  settings: json("settings").$type<{
+    stability?: number;
+    similarity_boost?: number;
+    style?: number;
+    use_speaker_boost?: boolean;
+  }>(),
+  isActive: boolean("is_active").default(true),
+  isPremium: boolean("is_premium").default(false),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// TTS Jobs - Queue system for TTS generation
+export const ttsJobs = pgTable("tts_jobs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  projectId: varchar("project_id").references(() => projects.id),
+  sceneId: varchar("scene_id").references(() => scenes.id),
+  
+  // TTS Configuration
+  text: text("text").notNull(),
+  voiceId: text("voice_id").references(() => ttsVoices.voiceId),
+  speed: real("speed").default(1.0), // 0.25 - 4.0
+  pitch: real("pitch").default(0.0), // -12 to +12 semitones
+  volume: real("volume").default(1.0), // 0.0 - 1.0
+  
+  // ElevenLabs specific settings
+  stability: real("stability").default(0.5), // 0.0 - 1.0
+  similarityBoost: real("similarity_boost").default(0.75), // 0.0 - 1.0
+  style: real("style").default(0.0), // 0.0 - 1.0 (premium voices only)
+  useSpeakerBoost: boolean("use_speaker_boost").default(true),
+  
+  // Job Management
+  status: text("status").notNull().default("pending"), // pending, processing, completed, failed, cancelled
+  progress: integer("progress").default(0), // 0-100
+  priority: text("priority").default("normal"), // urgent, normal, low
+  errorMessage: text("error_message"),
+  retryCount: integer("retry_count").default(0),
+  maxRetries: integer("max_retries").default(3),
+  
+  // Output
+  outputUrl: text("output_url"), // generated audio file URL
+  outputSize: integer("output_size"), // file size in bytes
+  duration: integer("duration"), // audio duration in seconds
+  cacheKey: text("cache_key"), // for cache lookup
+  
+  // Timeline Integration
+  targetTrackNumber: integer("target_track_number"), // which audio track to place in
+  targetStartFrame: integer("target_start_frame"), // where to place in timeline
+  autoPlace: boolean("auto_place").default(true), // automatically add to timeline
+  
+  // Metadata
+  estimatedCost: decimal("estimated_cost"), // ElevenLabs API cost estimate
+  actualCost: decimal("actual_cost"), // actual API cost
+  processingTime: integer("processing_time"), // time taken in milliseconds
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+});
+
+// TTS Cache - Hash-based caching for generated audio
+export const ttsCache = pgTable("tts_cache", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  
+  // Cache Key (hash of text + voice + settings)
+  cacheKey: text("cache_key").notNull().unique(),
+  textHash: text("text_hash").notNull(), // SHA256 hash of input text
+  settingsHash: text("settings_hash").notNull(), // hash of voice + settings
+  
+  // Original Input
+  text: text("text").notNull(),
+  voiceId: text("voice_id").references(() => ttsVoices.voiceId),
+  speed: real("speed").default(1.0),
+  pitch: real("pitch").default(0.0),
+  volume: real("volume").default(1.0),
+  stability: real("stability").default(0.5),
+  similarityBoost: real("similarity_boost").default(0.75),
+  style: real("style").default(0.0),
+  useSpeakerBoost: boolean("use_speaker_boost").default(true),
+  
+  // Output Data
+  audioUrl: text("audio_url").notNull(), // path to cached audio file
+  audioFormat: text("audio_format").notNull().default("mp3"),
+  audioSize: integer("audio_size").notNull(), // file size in bytes
+  duration: real("duration").notNull(), // audio duration in seconds
+  
+  // Cache Management
+  hitCount: integer("hit_count").default(0), // number of cache hits
+  lastAccessedAt: timestamp("last_accessed_at").defaultNow(),
+  expiresAt: timestamp("expires_at"), // cache expiration (optional)
+  
+  // Cost Tracking
+  originalCost: decimal("original_cost"), // cost to generate originally
+  savedCost: decimal("saved_cost"), // cost saved through caching
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// TTS Configurations - User-specific TTS preferences
+export const ttsConfigs = pgTable("tts_configs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  projectId: varchar("project_id").references(() => projects.id),
+  
+  // Default Settings
+  defaultVoiceId: text("default_voice_id").references(() => ttsVoices.voiceId),
+  defaultSpeed: real("default_speed").default(1.0),
+  defaultPitch: real("default_pitch").default(0.0),
+  defaultVolume: real("default_volume").default(1.0),
+  defaultStability: real("default_stability").default(0.5),
+  defaultSimilarityBoost: real("default_similarity_boost").default(0.75),
+  defaultStyle: real("default_style").default(0.0),
+  defaultUseSpeakerBoost: boolean("default_use_speaker_boost").default(true),
+  
+  // Preferences
+  autoPlace: boolean("auto_place").default(true), // auto-add to timeline
+  preferredTrackType: text("preferred_track_type").default("narration"),
+  fadeIn: integer("fade_in").default(500), // fade in duration in ms
+  fadeOut: integer("fade_out").default(500), // fade out duration in ms
+  
+  // API Preferences
+  preferredModel: text("preferred_model").default("eleven_monolingual_v1"),
+  maxRetries: integer("max_retries").default(3),
+  cacheEnabled: boolean("cache_enabled").default(true),
+  
+  // Cost Management
+  monthlyBudget: decimal("monthly_budget"), // optional spending limit
+  currentMonthSpent: decimal("current_month_spent").default(0),
+  budgetAlerts: boolean("budget_alerts").default(false),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
 // ========= VIDEO EDITOR SCENE GRAPH SCHEMA =========
 
 // Timeline Schema - Main timeline configuration for video projects
@@ -401,6 +552,8 @@ export const usersRelations = relations(users, ({ many }) => ({
   collaborations: many(collaborations),
   notifications: many(notifications),
   animationCurves: many(animationCurves),
+  ttsJobs: many(ttsJobs),
+  ttsConfigs: many(ttsConfigs),
 }));
 
 export const projectsRelations = relations(projects, ({ one, many }) => ({
@@ -413,6 +566,8 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
   collaborations: many(collaborations),
   notifications: many(notifications),
   exportConfigs: many(exportConfigs),
+  ttsJobs: many(ttsJobs),
+  ttsConfigs: many(ttsConfigs),
 }));
 
 // New Video Editor Relations
@@ -431,6 +586,7 @@ export const scenesRelations = relations(scenes, ({ one, many }) => ({
   }),
   layers: many(layers),
   audioTracks: many(audioTracks),
+  ttsJobs: many(ttsJobs),
 }));
 
 export const layersRelations = relations(layers, ({ one, many }) => ({
@@ -482,6 +638,54 @@ export const animationCurvesRelations = relations(animationCurves, ({ one }) => 
   createdBy: one(users, {
     fields: [animationCurves.createdById],
     references: [users.id],
+  }),
+}));
+
+// TTS Relations
+export const ttsVoicesRelations = relations(ttsVoices, ({ many }) => ({
+  ttsJobs: many(ttsJobs),
+  ttsCache: many(ttsCache),
+  ttsConfigs: many(ttsConfigs),
+}));
+
+export const ttsJobsRelations = relations(ttsJobs, ({ one }) => ({
+  user: one(users, {
+    fields: [ttsJobs.userId],
+    references: [users.id],
+  }),
+  project: one(projects, {
+    fields: [ttsJobs.projectId],
+    references: [projects.id],
+  }),
+  scene: one(scenes, {
+    fields: [ttsJobs.sceneId],
+    references: [scenes.id],
+  }),
+  voice: one(ttsVoices, {
+    fields: [ttsJobs.voiceId],
+    references: [ttsVoices.voiceId],
+  }),
+}));
+
+export const ttsCacheRelations = relations(ttsCache, ({ one }) => ({
+  voice: one(ttsVoices, {
+    fields: [ttsCache.voiceId],
+    references: [ttsVoices.voiceId],
+  }),
+}));
+
+export const ttsConfigsRelations = relations(ttsConfigs, ({ one }) => ({
+  user: one(users, {
+    fields: [ttsConfigs.userId],
+    references: [users.id],
+  }),
+  project: one(projects, {
+    fields: [ttsConfigs.projectId],
+    references: [projects.id],
+  }),
+  defaultVoice: one(ttsVoices, {
+    fields: [ttsConfigs.defaultVoiceId],
+    references: [ttsVoices.voiceId],
   }),
 }));
 
@@ -838,3 +1042,157 @@ export type UpdateKeyframe = z.infer<typeof updateKeyframeSchema>;
 export type AnimationCurve = typeof animationCurves.$inferSelect;
 export type InsertAnimationCurve = z.infer<typeof insertAnimationCurveSchema>;
 export type UpdateAnimationCurve = z.infer<typeof updateAnimationCurveSchema>;
+
+// ========= TTS ZOD SCHEMAS =========
+
+// TTS Voice schemas
+export const insertTtsVoiceSchema = createInsertSchema(ttsVoices).pick({
+  voiceId: true,
+  name: true,
+  description: true,
+  category: true,
+  language: true,
+  accent: true,
+  age: true,
+  gender: true,
+  useCase: true,
+  previewUrl: true,
+  settings: true,
+  isActive: true,
+  isPremium: true,
+});
+
+export const updateTtsVoiceSchema = createInsertSchema(ttsVoices).pick({
+  name: true,
+  description: true,
+  category: true,
+  language: true,
+  accent: true,
+  age: true,
+  gender: true,
+  useCase: true,
+  previewUrl: true,
+  settings: true,
+  isActive: true,
+  isPremium: true,
+}).partial();
+
+// TTS Job schemas
+export const insertTtsJobSchema = createInsertSchema(ttsJobs).pick({
+  text: true,
+  voiceId: true,
+  speed: true,
+  pitch: true,
+  volume: true,
+  stability: true,
+  similarityBoost: true,
+  style: true,
+  useSpeakerBoost: true,
+  priority: true,
+  maxRetries: true,
+  targetTrackNumber: true,
+  targetStartFrame: true,
+  autoPlace: true,
+});
+
+export const updateTtsJobSchema = createInsertSchema(ttsJobs).pick({
+  status: true,
+  progress: true,
+  errorMessage: true,
+  retryCount: true,
+  outputUrl: true,
+  outputSize: true,
+  duration: true,
+  cacheKey: true,
+  estimatedCost: true,
+  actualCost: true,
+  processingTime: true,
+  completedAt: true,
+}).partial();
+
+// TTS Cache schemas  
+export const insertTtsCacheSchema = createInsertSchema(ttsCache).pick({
+  cacheKey: true,
+  textHash: true,
+  settingsHash: true,
+  text: true,
+  voiceId: true,
+  speed: true,
+  pitch: true,
+  volume: true,
+  stability: true,
+  similarityBoost: true,
+  style: true,
+  useSpeakerBoost: true,
+  audioUrl: true,
+  audioFormat: true,
+  audioSize: true,
+  duration: true,
+  originalCost: true,
+});
+
+export const updateTtsCacheSchema = createInsertSchema(ttsCache).pick({
+  hitCount: true,
+  lastAccessedAt: true,
+  expiresAt: true,
+  savedCost: true,
+}).partial();
+
+// TTS Config schemas
+export const insertTtsConfigSchema = createInsertSchema(ttsConfigs).pick({
+  defaultVoiceId: true,
+  defaultSpeed: true,
+  defaultPitch: true,
+  defaultVolume: true,
+  defaultStability: true,
+  defaultSimilarityBoost: true,
+  defaultStyle: true,
+  defaultUseSpeakerBoost: true,
+  autoPlace: true,
+  preferredTrackType: true,
+  fadeIn: true,
+  fadeOut: true,
+  preferredModel: true,
+  maxRetries: true,
+  cacheEnabled: true,
+  monthlyBudget: true,
+  budgetAlerts: true,
+});
+
+export const updateTtsConfigSchema = createInsertSchema(ttsConfigs).pick({
+  defaultVoiceId: true,
+  defaultSpeed: true,
+  defaultPitch: true,
+  defaultVolume: true,
+  defaultStability: true,
+  defaultSimilarityBoost: true,
+  defaultStyle: true,
+  defaultUseSpeakerBoost: true,
+  autoPlace: true,
+  preferredTrackType: true,
+  fadeIn: true,
+  fadeOut: true,
+  preferredModel: true,
+  maxRetries: true,
+  cacheEnabled: true,
+  monthlyBudget: true,
+  currentMonthSpent: true,
+  budgetAlerts: true,
+}).partial();
+
+// TTS Type exports
+export type TtsVoice = typeof ttsVoices.$inferSelect;
+export type InsertTtsVoice = z.infer<typeof insertTtsVoiceSchema>;
+export type UpdateTtsVoice = z.infer<typeof updateTtsVoiceSchema>;
+
+export type TtsJob = typeof ttsJobs.$inferSelect;
+export type InsertTtsJob = z.infer<typeof insertTtsJobSchema>;
+export type UpdateTtsJob = z.infer<typeof updateTtsJobSchema>;
+
+export type TtsCache = typeof ttsCache.$inferSelect;
+export type InsertTtsCache = z.infer<typeof insertTtsCacheSchema>;
+export type UpdateTtsCache = z.infer<typeof updateTtsCacheSchema>;
+
+export type TtsConfig = typeof ttsConfigs.$inferSelect;
+export type InsertTtsConfig = z.infer<typeof insertTtsConfigSchema>;
+export type UpdateTtsConfig = z.infer<typeof updateTtsConfigSchema>;

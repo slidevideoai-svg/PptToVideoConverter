@@ -1,5 +1,5 @@
-import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig, type Timeline, type InsertTimeline, type UpdateTimeline, type Scene, type InsertScene, type UpdateScene, type Layer, type InsertLayer, type UpdateLayer, type VisualElement, type InsertVisualElement, type UpdateVisualElement, type AudioTrack, type InsertAudioTrack, type UpdateAudioTrack, type Keyframe, type InsertKeyframe, type UpdateKeyframe, type AnimationCurve, type InsertAnimationCurve, type UpdateAnimationCurve } from "@shared/schema";
-import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs, timelines, scenes, layers, visualElements, audioTracks, keyframes, animationCurves } from "@shared/schema";
+import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig, type Timeline, type InsertTimeline, type UpdateTimeline, type Scene, type InsertScene, type UpdateScene, type Layer, type InsertLayer, type UpdateLayer, type VisualElement, type InsertVisualElement, type UpdateVisualElement, type AudioTrack, type InsertAudioTrack, type UpdateAudioTrack, type Keyframe, type InsertKeyframe, type UpdateKeyframe, type AnimationCurve, type InsertAnimationCurve, type UpdateAnimationCurve, type TtsVoice, type InsertTtsVoice, type UpdateTtsVoice, type TtsJob, type InsertTtsJob, type UpdateTtsJob, type TtsCache, type InsertTtsCache, type UpdateTtsCache, type TtsConfig, type InsertTtsConfig, type UpdateTtsConfig } from "@shared/schema";
+import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs, timelines, scenes, layers, visualElements, audioTracks, keyframes, animationCurves, ttsVoices, ttsJobs, ttsCache, ttsConfigs } from "@shared/schema";
 import { db } from "./db";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -123,6 +123,44 @@ export interface IStorage {
   createAnimationCurve(curve: InsertAnimationCurve & { createdById: string }): Promise<AnimationCurve>;
   updateAnimationCurve(id: string, updates: UpdateAnimationCurve): Promise<AnimationCurve | undefined>;
   deleteAnimationCurve(id: string): Promise<boolean>;
+
+  // ========= TTS OPERATIONS =========
+
+  // TTS Voice operations
+  getTtsVoice(id: string): Promise<TtsVoice | undefined>;
+  getTtsVoiceByVoiceId(voiceId: string): Promise<TtsVoice | undefined>;
+  getTtsVoices(filters?: { category?: string; language?: string; gender?: string; isActive?: boolean }): Promise<TtsVoice[]>;
+  createTtsVoice(voice: InsertTtsVoice): Promise<TtsVoice>;
+  updateTtsVoice(id: string, updates: UpdateTtsVoice): Promise<TtsVoice | undefined>;
+  deleteTtsVoice(id: string): Promise<boolean>;
+  syncTtsVoicesFromAPI(voices: InsertTtsVoice[]): Promise<void>;
+
+  // TTS Job operations
+  getTtsJob(id: string): Promise<TtsJob | undefined>;
+  getTtsJobsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<TtsJob[]>;
+  getTtsJobsByProjectId(projectId: string): Promise<TtsJob[]>;
+  getTtsJobsBySceneId(sceneId: string): Promise<TtsJob[]>;
+  getTtsJobsByStatus(status: string): Promise<TtsJob[]>;
+  createTtsJob(job: InsertTtsJob & { userId: string; projectId?: string; sceneId?: string }): Promise<TtsJob>;
+  updateTtsJob(id: string, updates: UpdateTtsJob): Promise<TtsJob | undefined>;
+  deleteTtsJob(id: string): Promise<boolean>;
+
+  // TTS Cache operations
+  getTtsCache(id: string): Promise<TtsCache | undefined>;
+  getTtsCacheByCacheKey(cacheKey: string): Promise<TtsCache | undefined>;
+  getTtsCacheByTextHash(textHash: string, settingsHash: string): Promise<TtsCache[]>;
+  createTtsCache(cache: InsertTtsCache): Promise<TtsCache>;
+  updateTtsCache(id: string, updates: UpdateTtsCache): Promise<TtsCache | undefined>;
+  deleteTtsCache(id: string): Promise<boolean>;
+  cleanupExpiredTtsCache(expirationHours?: number): Promise<number>;
+
+  // TTS Config operations
+  getTtsConfig(id: string): Promise<TtsConfig | undefined>;
+  getTtsConfigByUserId(userId: string, projectId?: string): Promise<TtsConfig | undefined>;
+  getTtsConfigsByUserId(userId: string): Promise<TtsConfig[]>;
+  createTtsConfig(config: InsertTtsConfig & { userId: string; projectId?: string }): Promise<TtsConfig>;
+  updateTtsConfig(id: string, updates: UpdateTtsConfig): Promise<TtsConfig | undefined>;
+  deleteTtsConfig(id: string): Promise<boolean>;
 }
 
 // Legacy MemStorage removed - using DatabaseStorage now
@@ -1220,6 +1258,230 @@ export class DatabaseStorage implements IStorage {
 
   async deleteAnimationCurve(id: string): Promise<boolean> {
     const result = await db.delete(animationCurves).where(eq(animationCurves.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  // ========= TTS STORAGE IMPLEMENTATIONS =========
+
+  // TTS Voice operations
+  async getTtsVoice(id: string): Promise<TtsVoice | undefined> {
+    const [voice] = await db.select().from(ttsVoices).where(eq(ttsVoices.id, id));
+    return voice || undefined;
+  }
+
+  async getTtsVoiceByVoiceId(voiceId: string): Promise<TtsVoice | undefined> {
+    const [voice] = await db.select().from(ttsVoices).where(eq(ttsVoices.voiceId, voiceId));
+    return voice || undefined;
+  }
+
+  async getTtsVoices(filters?: { category?: string; language?: string; gender?: string; isActive?: boolean }): Promise<TtsVoice[]> {
+    let query = db.select().from(ttsVoices);
+    
+    if (filters?.isActive !== undefined) {
+      query = query.where(eq(ttsVoices.isActive, filters.isActive));
+    }
+    if (filters?.category) {
+      query = query.where(eq(ttsVoices.category, filters.category));
+    }
+    if (filters?.language) {
+      query = query.where(eq(ttsVoices.language, filters.language));
+    }
+    if (filters?.gender) {
+      query = query.where(eq(ttsVoices.gender, filters.gender));
+    }
+    
+    return await query.orderBy(ttsVoices.name);
+  }
+
+  async createTtsVoice(voice: InsertTtsVoice): Promise<TtsVoice> {
+    const [result] = await db.insert(ttsVoices).values(voice as any).returning();
+    return result as TtsVoice;
+  }
+
+  async updateTtsVoice(id: string, updates: UpdateTtsVoice): Promise<TtsVoice | undefined> {
+    const [result] = await db.update(ttsVoices)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(ttsVoices.id, id))
+      .returning();
+    return result as TtsVoice | undefined;
+  }
+
+  async deleteTtsVoice(id: string): Promise<boolean> {
+    const result = await db.delete(ttsVoices).where(eq(ttsVoices.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async syncTtsVoicesFromAPI(voices: InsertTtsVoice[]): Promise<void> {
+    for (const voice of voices) {
+      const existing = await this.getTtsVoiceByVoiceId(voice.voiceId);
+      
+      if (existing) {
+        await this.updateTtsVoice(existing.id, {
+          name: voice.name,
+          description: voice.description,
+          category: voice.category,
+          language: voice.language,
+          accent: voice.accent,
+          age: voice.age,
+          gender: voice.gender,
+          useCase: voice.useCase,
+          previewUrl: voice.previewUrl,
+          settings: voice.settings,
+          isPremium: voice.isPremium,
+        });
+      } else {
+        await this.createTtsVoice(voice);
+      }
+    }
+  }
+
+  // TTS Job operations
+  async getTtsJob(id: string): Promise<TtsJob | undefined> {
+    const [job] = await db.select().from(ttsJobs).where(eq(ttsJobs.id, id));
+    return job || undefined;
+  }
+
+  async getTtsJobsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<TtsJob[]> {
+    let query = db.select().from(ttsJobs).where(eq(ttsJobs.userId, userId));
+    
+    if (options?.status) {
+      query = query.where(eq(ttsJobs.status, options.status));
+    }
+    
+    query = query.orderBy(desc(ttsJobs.createdAt));
+    
+    if (options?.limit) {
+      query = query.limit(options.limit);
+    }
+    if (options?.offset) {
+      query = query.offset(options.offset);
+    }
+    
+    return await query;
+  }
+
+  async getTtsJobsByProjectId(projectId: string): Promise<TtsJob[]> {
+    return await db.select().from(ttsJobs)
+      .where(eq(ttsJobs.projectId, projectId))
+      .orderBy(desc(ttsJobs.createdAt));
+  }
+
+  async getTtsJobsBySceneId(sceneId: string): Promise<TtsJob[]> {
+    return await db.select().from(ttsJobs)
+      .where(eq(ttsJobs.sceneId, sceneId))
+      .orderBy(desc(ttsJobs.createdAt));
+  }
+
+  async getTtsJobsByStatus(status: string): Promise<TtsJob[]> {
+    return await db.select().from(ttsJobs)
+      .where(eq(ttsJobs.status, status))
+      .orderBy(ttsJobs.createdAt);
+  }
+
+  async createTtsJob(job: InsertTtsJob & { userId: string; projectId?: string; sceneId?: string }): Promise<TtsJob> {
+    const [result] = await db.insert(ttsJobs).values(job as any).returning();
+    return result as TtsJob;
+  }
+
+  async updateTtsJob(id: string, updates: UpdateTtsJob): Promise<TtsJob | undefined> {
+    const [result] = await db.update(ttsJobs)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(ttsJobs.id, id))
+      .returning();
+    return result as TtsJob | undefined;
+  }
+
+  async deleteTtsJob(id: string): Promise<boolean> {
+    const result = await db.delete(ttsJobs).where(eq(ttsJobs.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  // TTS Cache operations
+  async getTtsCache(id: string): Promise<TtsCache | undefined> {
+    const [cache] = await db.select().from(ttsCache).where(eq(ttsCache.id, id));
+    return cache || undefined;
+  }
+
+  async getTtsCacheByCacheKey(cacheKey: string): Promise<TtsCache | undefined> {
+    const [cache] = await db.select().from(ttsCache).where(eq(ttsCache.cacheKey, cacheKey));
+    return cache || undefined;
+  }
+
+  async getTtsCacheByTextHash(textHash: string, settingsHash: string): Promise<TtsCache[]> {
+    return await db.select().from(ttsCache)
+      .where(and(
+        eq(ttsCache.textHash, textHash),
+        eq(ttsCache.settingsHash, settingsHash)
+      ))
+      .orderBy(desc(ttsCache.lastAccessedAt));
+  }
+
+  async createTtsCache(cache: InsertTtsCache): Promise<TtsCache> {
+    const [result] = await db.insert(ttsCache).values(cache as any).returning();
+    return result as TtsCache;
+  }
+
+  async updateTtsCache(id: string, updates: UpdateTtsCache): Promise<TtsCache | undefined> {
+    const [result] = await db.update(ttsCache)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(ttsCache.id, id))
+      .returning();
+    return result as TtsCache | undefined;
+  }
+
+  async deleteTtsCache(id: string): Promise<boolean> {
+    const result = await db.delete(ttsCache).where(eq(ttsCache.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async cleanupExpiredTtsCache(expirationHours: number = 168): Promise<number> { // 7 days default
+    const expirationTime = new Date();
+    expirationTime.setHours(expirationTime.getHours() - expirationHours);
+    
+    const result = await db.delete(ttsCache)
+      .where(sql`${ttsCache.lastAccessedAt} < ${expirationTime}`);
+    
+    return result.rowCount ?? 0;
+  }
+
+  // TTS Config operations
+  async getTtsConfig(id: string): Promise<TtsConfig | undefined> {
+    const [config] = await db.select().from(ttsConfigs).where(eq(ttsConfigs.id, id));
+    return config || undefined;
+  }
+
+  async getTtsConfigByUserId(userId: string, projectId?: string): Promise<TtsConfig | undefined> {
+    let query = db.select().from(ttsConfigs).where(eq(ttsConfigs.userId, userId));
+    
+    if (projectId) {
+      query = query.where(eq(ttsConfigs.projectId, projectId));
+    }
+    
+    const [config] = await query.orderBy(desc(ttsConfigs.updatedAt));
+    return config || undefined;
+  }
+
+  async getTtsConfigsByUserId(userId: string): Promise<TtsConfig[]> {
+    return await db.select().from(ttsConfigs)
+      .where(eq(ttsConfigs.userId, userId))
+      .orderBy(desc(ttsConfigs.updatedAt));
+  }
+
+  async createTtsConfig(config: InsertTtsConfig & { userId: string; projectId?: string }): Promise<TtsConfig> {
+    const [result] = await db.insert(ttsConfigs).values(config as any).returning();
+    return result as TtsConfig;
+  }
+
+  async updateTtsConfig(id: string, updates: UpdateTtsConfig): Promise<TtsConfig | undefined> {
+    const [result] = await db.update(ttsConfigs)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(ttsConfigs.id, id))
+      .returning();
+    return result as TtsConfig | undefined;
+  }
+
+  async deleteTtsConfig(id: string): Promise<boolean> {
+    const result = await db.delete(ttsConfigs).where(eq(ttsConfigs.id, id));
     return (result.rowCount ?? 0) > 0;
   }
 }

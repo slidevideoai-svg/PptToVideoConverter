@@ -48,6 +48,16 @@ const NOTIFICATION_TEMPLATES = {
     title: "System Update",
     message: "New features and improvements are now available in your account.",
     type: "system_update"
+  },
+  tts_completed: {
+    title: "Narration Generated",
+    message: "Your text-to-speech narration has been successfully generated and added to the timeline.",
+    type: "tts_completed"
+  },
+  tts_failed: {
+    title: "Narration Generation Failed",
+    message: "We encountered an issue generating your text-to-speech narration. Please try again.",
+    type: "tts_failed"
   }
 };
 

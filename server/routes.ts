@@ -1,7 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage, ValidationError } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema, insertTimelineSchema, updateTimelineSchema, insertSceneSchema, updateSceneSchema, insertLayerSchema, updateLayerSchema, insertVisualElementSchema, updateVisualElementSchema, insertAudioTrackSchema, updateAudioTrackSchema, insertKeyframeSchema, updateKeyframeSchema, insertAnimationCurveSchema, updateAnimationCurveSchema } from "@shared/schema";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema, insertTimelineSchema, updateTimelineSchema, insertSceneSchema, updateSceneSchema, insertLayerSchema, updateLayerSchema, insertVisualElementSchema, updateVisualElementSchema, insertAudioTrackSchema, updateAudioTrackSchema, insertKeyframeSchema, updateKeyframeSchema, insertAnimationCurveSchema, updateAnimationCurveSchema, insertTtsJobSchema, insertTtsConfigSchema, updateTtsConfigSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
@@ -9,6 +9,8 @@ import fs from "fs";
 import bcrypt from "bcrypt";
 import { notificationService } from "./notification-service";
 import { exportService } from "./export-service";
+import { ttsService } from "./tts-service";
+import elevenLabsService from "./elevenlabs-service";
 
 // Extend Express Session interface to include user data
 declare module 'express-session' {
@@ -2613,6 +2615,356 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ message: "Failed to delete keyframe" });
+    }
+  });
+
+  // ========= TTS API ENDPOINTS =========
+
+  // Get available TTS voices
+  app.get("/api/tts/voices", requireAuth, async (req, res) => {
+    try {
+      const { category, language, gender } = req.query;
+      const filters = {
+        category: category as string,
+        language: language as string,
+        gender: gender as string,
+        isActive: true
+      };
+      
+      const voices = await storage.getTtsVoices(filters);
+      res.json(voices);
+    } catch (error) {
+      console.error("Failed to fetch TTS voices:", error);
+      res.status(500).json({ message: "Failed to fetch TTS voices" });
+    }
+  });
+
+  // Get TTS service status
+  app.get("/api/tts/status", requireAuth, async (req, res) => {
+    try {
+      const isConfigured = elevenLabsService.isConfigured();
+      const status = {
+        isConfigured,
+        message: isConfigured 
+          ? "ElevenLabs API is configured and ready" 
+          : "ElevenLabs API key not configured",
+        features: {
+          voiceGeneration: isConfigured,
+          voiceSync: isConfigured,
+          voicePreview: isConfigured
+        }
+      };
+      res.json(status);
+    } catch (error) {
+      console.error("Failed to get TTS status:", error);
+      res.status(500).json({ message: "Failed to get TTS status" });
+    }
+  });
+
+  // Sync voices from ElevenLabs API
+  app.post("/api/tts/voices/sync", requireAuth, async (req, res) => {
+    try {
+      await ttsService.syncVoicesFromAPI();
+      res.json({ message: "Voices synchronized successfully" });
+    } catch (error) {
+      console.error("Failed to sync TTS voices:", error);
+      res.status(500).json({ message: "Failed to sync TTS voices" });
+    }
+  });
+
+  // Get TTS voice preview audio
+  app.get("/api/tts/voices/:voiceId/preview", requireAuth, async (req, res) => {
+    try {
+      const voice = await storage.getTtsVoiceByVoiceId(req.params.voiceId);
+      if (!voice || !voice.previewUrl) {
+        return res.status(404).json({ message: "Voice preview not found" });
+      }
+      
+      // Redirect to the preview URL or proxy the audio
+      res.redirect(voice.previewUrl);
+    } catch (error) {
+      console.error("Failed to get voice preview:", error);
+      res.status(500).json({ message: "Failed to get voice preview" });
+    }
+  });
+
+  // Create TTS generation job
+  app.post("/api/tts/jobs", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const jobData = insertTtsJobSchema.parse(req.body);
+      
+      const job = await ttsService.createTtsJob({
+        ...jobData,
+        userId,
+        projectId: jobData.projectId,
+        sceneId: jobData.sceneId
+      });
+      
+      res.status(201).json(job);
+    } catch (error) {
+      console.error("Failed to create TTS job:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create TTS job" });
+    }
+  });
+
+  // Get TTS job status
+  app.get("/api/tts/jobs/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const job = await storage.getTtsJob(req.params.id);
+      
+      if (!job) {
+        return res.status(404).json({ message: "TTS job not found" });
+      }
+      
+      // Ensure user owns this job
+      if (job.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      res.json(job);
+    } catch (error) {
+      console.error("Failed to get TTS job:", error);
+      res.status(500).json({ message: "Failed to get TTS job" });
+    }
+  });
+
+  // Get TTS job history for user
+  app.get("/api/tts/jobs", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const { status, limit = 20, offset = 0, projectId, sceneId } = req.query;
+      
+      let jobs;
+      if (projectId) {
+        jobs = await storage.getTtsJobsByProjectId(projectId as string);
+      } else if (sceneId) {
+        jobs = await storage.getTtsJobsBySceneId(sceneId as string);
+      } else {
+        jobs = await storage.getTtsJobsByUserId(userId, {
+          status: status as string,
+          limit: parseInt(limit as string),
+          offset: parseInt(offset as string)
+        });
+      }
+      
+      res.json(jobs);
+    } catch (error) {
+      console.error("Failed to get TTS jobs:", error);
+      res.status(500).json({ message: "Failed to get TTS jobs" });
+    }
+  });
+
+  // Cancel TTS job
+  app.delete("/api/tts/jobs/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const job = await storage.getTtsJob(req.params.id);
+      
+      if (!job) {
+        return res.status(404).json({ message: "TTS job not found" });
+      }
+      
+      // Ensure user owns this job
+      if (job.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await ttsService.cancelJob(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      console.error("Failed to cancel TTS job:", error);
+      res.status(500).json({ message: "Failed to cancel TTS job" });
+    }
+  });
+
+  // Get TTS configuration for user/project
+  app.get("/api/tts/config", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const { projectId } = req.query;
+      
+      const config = await storage.getTtsConfigByUserId(userId, projectId as string);
+      
+      // Return default config if none exists
+      if (!config) {
+        const defaultConfig = {
+          userId,
+          projectId: projectId as string | undefined,
+          defaultVoiceId: null,
+          speed: 1.0,
+          pitch: 0,
+          volume: 1.0,
+          emotionalTone: "neutral",
+          ssmlEnabled: false,
+          outputFormat: "mp3",
+          sampleRate: 44100,
+          bitrate: 128
+        };
+        return res.json(defaultConfig);
+      }
+      
+      res.json(config);
+    } catch (error) {
+      console.error("Failed to get TTS config:", error);
+      res.status(500).json({ message: "Failed to get TTS config" });
+    }
+  });
+
+  // Create or update TTS configuration
+  app.post("/api/tts/config", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const configData = insertTtsConfigSchema.parse(req.body);
+      
+      // Check if config already exists
+      const existingConfig = await storage.getTtsConfigByUserId(userId, configData.projectId);
+      
+      if (existingConfig) {
+        const updatedConfig = await storage.updateTtsConfig(existingConfig.id, configData);
+        res.json(updatedConfig);
+      } else {
+        const newConfig = await storage.createTtsConfig({
+          ...configData,
+          userId
+        });
+        res.status(201).json(newConfig);
+      }
+    } catch (error) {
+      console.error("Failed to save TTS config:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to save TTS config" });
+    }
+  });
+
+  // Update TTS configuration
+  app.put("/api/tts/config/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const configData = updateTtsConfigSchema.parse(req.body);
+      
+      // Ensure user owns this config
+      const existingConfig = await storage.getTtsConfig(req.params.id);
+      if (!existingConfig) {
+        return res.status(404).json({ message: "TTS config not found" });
+      }
+      
+      if (existingConfig.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedConfig = await storage.updateTtsConfig(req.params.id, configData);
+      res.json(updatedConfig);
+    } catch (error) {
+      console.error("Failed to update TTS config:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update TTS config" });
+    }
+  });
+
+  // Serve generated TTS audio files
+  app.get("/api/tts/audio/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const cache = await storage.getTtsCache(req.params.id);
+      
+      if (!cache) {
+        return res.status(404).json({ message: "Audio file not found" });
+      }
+      
+      // Check if file exists
+      if (!fs.existsSync(cache.filePath)) {
+        return res.status(404).json({ message: "Audio file not found on disk" });
+      }
+      
+      // Update last accessed time
+      await storage.updateTtsCache(cache.id, {
+        lastAccessedAt: new Date(),
+        accessCount: (cache.accessCount || 0) + 1
+      });
+      
+      // Set appropriate headers
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Disposition', `inline; filename="tts-${cache.id}.mp3"`);
+      
+      // Stream the file
+      const fileStream = fs.createReadStream(cache.filePath);
+      fileStream.pipe(res);
+    } catch (error) {
+      console.error("Failed to serve TTS audio:", error);
+      res.status(500).json({ message: "Failed to serve audio file" });
+    }
+  });
+
+  // Get TTS cache statistics
+  app.get("/api/tts/cache/stats", requireAuth, async (req, res) => {
+    try {
+      // This would require additional storage methods for statistics
+      // For now, return basic info
+      res.json({
+        message: "Cache statistics endpoint - implementation pending",
+        timestamp: new Date().toISOString()
+      });
+    } catch (error) {
+      console.error("Failed to get cache stats:", error);
+      res.status(500).json({ message: "Failed to get cache statistics" });
+    }
+  });
+
+  // Clean up expired TTS cache
+  app.post("/api/tts/cache/cleanup", requireAuth, async (req, res) => {
+    try {
+      const { expirationHours = 168 } = req.body; // Default 7 days
+      const deletedCount = await storage.cleanupExpiredTtsCache(expirationHours);
+      
+      res.json({
+        message: `Cleaned up ${deletedCount} expired cache entries`,
+        deletedCount
+      });
+    } catch (error) {
+      console.error("Failed to cleanup TTS cache:", error);
+      res.status(500).json({ message: "Failed to cleanup cache" });
+    }
+  });
+
+  // Batch TTS generation for multiple texts
+  app.post("/api/tts/batch", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const { texts, voiceId, projectId, sceneId, config } = req.body;
+      
+      if (!Array.isArray(texts) || texts.length === 0) {
+        return res.status(400).json({ message: "Invalid texts array" });
+      }
+      
+      const jobs = [];
+      for (const text of texts) {
+        const job = await ttsService.createTtsJob({
+          text,
+          voiceId,
+          userId,
+          projectId,
+          sceneId,
+          config: config || {}
+        });
+        jobs.push(job);
+      }
+      
+      res.status(201).json({
+        message: `Created ${jobs.length} TTS jobs`,
+        jobs
+      });
+    } catch (error) {
+      console.error("Failed to create batch TTS jobs:", error);
+      res.status(500).json({ message: "Failed to create batch TTS jobs" });
     }
   });
 
