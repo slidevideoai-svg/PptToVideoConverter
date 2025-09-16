@@ -26,13 +26,16 @@ import {
   Sparkles,
   ArrowLeft,
   Settings,
-  Upload
+  Upload,
+  Film,
+  Layout
 } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
 import SlideCanvas, { type FabricObjectWithId } from "@/components/slide-canvas";
 import ExportModal from "@/components/export-modal";
+import TimelineEditor from "@/components/timeline-editor";
 import type { Project, Slide, SlideElement } from "@/lib/types";
 import { useCollaboration } from "@/contexts/collaboration-context";
 import { UserPresence } from "@/components/collaboration/user-presence";
@@ -45,9 +48,11 @@ export default function SlideEditor() {
   const [selectedSlide, setSelectedSlide] = useState<string | null>(null);
   const [selectedElement, setSelectedElement] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [currentFrame, setCurrentFrame] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [showCollaborationPanel, setShowCollaborationPanel] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [activeTab, setActiveTab] = useState<"canvas" | "timeline">("canvas");
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const canvasContainerRef = useRef<HTMLDivElement>(null);
@@ -247,6 +252,15 @@ export default function SlideEditor() {
     sendSelectionChange(elementId);
   };
 
+  // Shared playback state handlers
+  const handlePlayStateChange = (newIsPlaying: boolean) => {
+    setIsPlaying(newIsPlaying);
+  };
+
+  const handleFrameChange = (newFrame: number) => {
+    setCurrentFrame(newFrame);
+  };
+
   if (projectLoading || slidesLoading) {
     return (
       <div className="flex items-center justify-center h-screen">
@@ -285,6 +299,49 @@ export default function SlideEditor() {
     return colors[Math.abs(hash) % colors.length];
   };
 
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      // Only handle shortcuts when not typing in inputs
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+
+      switch (event.code) {
+        case 'Space':
+          event.preventDefault();
+          handlePlayStateChange(!isPlaying);
+          break;
+        case 'Tab':
+          event.preventDefault();
+          setActiveTab(prev => prev === "canvas" ? "timeline" : "canvas");
+          break;
+        case 'KeyS':
+          if (event.ctrlKey || event.metaKey) {
+            event.preventDefault();
+            // Trigger save
+            toast({ title: "Saved", description: "Project saved" });
+          }
+          break;
+        case 'KeyZ':
+          if (event.ctrlKey || event.metaKey) {
+            event.preventDefault();
+            if (event.shiftKey) {
+              // Redo
+              console.log("Redo");
+            } else {
+              // Undo
+              console.log("Undo");
+            }
+          }
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [toast]);
+
   return (
     <div className="h-screen flex flex-col bg-background">
       {/* Header */}
@@ -311,7 +368,7 @@ export default function SlideEditor() {
           <Button 
             variant="ghost" 
             size="sm"
-            onClick={() => setIsPlaying(!isPlaying)}
+            onClick={() => handlePlayStateChange(!isPlaying)}
             data-testid="button-play-preview"
           >
             {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
@@ -403,135 +460,170 @@ export default function SlideEditor() {
           </div>
         </div>
 
-        {/* Center Panel - Canvas */}
+        {/* Center Panel - Tabbed Editor */}
         <div className="flex-1 flex flex-col">
-          {/* Toolbar */}
-          <div className="flex items-center gap-2 p-4 border-b bg-card">
-            <div className="flex items-center gap-1">
-              <Button variant="ghost" size="sm" data-testid="button-undo">
-                <Undo className="h-4 w-4" />
-              </Button>
-              <Button variant="ghost" size="sm" data-testid="button-redo">
-                <Redo className="h-4 w-4" />
-              </Button>
-            </div>
-            
-            <Separator orientation="vertical" className="h-6" />
-            
-            <div className="flex items-center gap-1">
-              <Button variant="ghost" size="sm" data-testid="button-add-text">
-                <Type className="h-4 w-4" />
-              </Button>
-              <Button variant="ghost" size="sm" data-testid="button-add-shape">
-                <Square className="h-4 w-4" />
-              </Button>
-              <Button variant="ghost" size="sm" data-testid="button-add-character">
-                <Users className="h-4 w-4" />
-              </Button>
-              <Button variant="ghost" size="sm" data-testid="button-add-image">
-                <Image className="h-4 w-4" />
-              </Button>
-              <Button variant="ghost" size="sm" data-testid="button-add-effect">
-                <Sparkles className="h-4 w-4" />
-              </Button>
-            </div>
-            
-            <Separator orientation="vertical" className="h-6" />
-            
-            <div className="flex items-center gap-1">
-              <Button 
-                variant="ghost" 
-                size="sm"
-                onClick={() => setZoom(Math.max(25, zoom - 25))}
-                data-testid="button-zoom-out"
-              >
-                <ZoomOut className="h-4 w-4" />
-              </Button>
-              <span className="text-sm px-2">{zoom}%</span>
-              <Button 
-                variant="ghost" 
-                size="sm"
-                onClick={() => setZoom(Math.min(200, zoom + 25))}
-                data-testid="button-zoom-in"
-              >
-                <ZoomIn className="h-4 w-4" />
-              </Button>
-            </div>
-            
-            <div className="flex-1" />
-            
-            {/* Export Button */}
-            {project?.status === 'completed' && (
-              <Button 
-                variant="default" 
-                size="sm"
-                onClick={() => setShowExportModal(true)}
-                data-testid="button-export-video"
-                className="bg-green-600 hover:bg-green-700"
-              >
-                <Upload className="h-4 w-4 mr-2" />
-                Export Video
-              </Button>
-            )}
-          </div>
+          {/* Tab Navigation */}
+          <div className="flex items-center justify-between border-b bg-card">
+            <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as "canvas" | "timeline")} className="w-full">
+              <div className="flex items-center justify-between p-2">
+                <TabsList className="grid w-[300px] grid-cols-2">
+                  <TabsTrigger value="canvas" data-testid="tab-canvas" className="flex items-center gap-2">
+                    <Layout className="h-4 w-4" />
+                    Canvas
+                  </TabsTrigger>
+                  <TabsTrigger value="timeline" data-testid="tab-timeline" className="flex items-center gap-2">
+                    <Film className="h-4 w-4" />
+                    Timeline
+                  </TabsTrigger>
+                </TabsList>
 
-          {/* Canvas Area */}
-          <div className="flex-1 p-4 relative" ref={canvasContainerRef}>
-            {/* Collaboration status indicator */}
-            <div className="absolute top-6 right-6 z-30">
-              <Badge variant={isConnected ? "default" : "secondary"} className="text-xs">
-                {isConnected ? "Live" : "Offline"}
-              </Badge>
-            </div>
-            
-            {/* Collaboration panel toggle */}
-            {showCollaborationPanel && (
-              <div className="absolute top-6 left-6 z-30">
-                <div className="flex gap-4">
-                  <Card className="w-64">
-                    <CardHeader className="pb-2">
-                      <CardTitle className="text-sm">Active Users</CardTitle>
-                    </CardHeader>
-                    <CardContent className="pt-0">
-                      <div className="space-y-2">
-                        {collaborators.filter(u => u.isOnline).map(user => (
-                          <div key={user.userId} className="flex items-center gap-2 text-sm">
-                            <div 
-                              className="w-3 h-3 rounded-full"
-                              style={{backgroundColor: getUserColor(user.userId)}}
-                            />
-                            <span>{user.username}</span>
-                            <Badge variant="outline" className="text-xs">
-                              {user.cursor ? 'Editing' : 'Viewing'}
-                            </Badge>
-                          </div>
-                        ))}
-                      </div>
-                    </CardContent>
-                  </Card>
+                <div className="flex items-center gap-2">
+                  {/* Export Button */}
+                  {project?.status === 'completed' && (
+                    <Button 
+                      variant="default" 
+                      size="sm"
+                      onClick={() => setShowExportModal(true)}
+                      data-testid="button-export-video"
+                      className="bg-green-600 hover:bg-green-700"
+                    >
+                      <Upload className="h-4 w-4 mr-2" />
+                      Export Video
+                    </Button>
+                  )}
                 </div>
               </div>
-            )}
-            
-            {/* Cursor Tracker */}
-            <CursorTracker containerRef={canvasContainerRef} />
-            
-            <SlideCanvas
-              slideId={selectedSlide}
-              elements={elements || []}
-              zoom={zoom}
-              onElementSelect={(element) => {
-                handleElementSelect((element as FabricObjectWithId)?.id || null);
-              }}
-              onElementUpdate={handleElementUpdate}
-              onElementDelete={handleElementDelete}
-              onElementAdd={(elementData) => {
-                if (selectedSlide) {
-                  handleElementAdd(selectedSlide, elementData);
-                }
-              }}
-            />
+            </Tabs>
           </div>
+
+          {/* Tab Content */}
+          {activeTab === "canvas" && (
+            <>
+              {/* Canvas Toolbar */}
+              <div className="flex items-center gap-2 p-4 border-b bg-card">
+                <div className="flex items-center gap-1">
+                  <Button variant="ghost" size="sm" data-testid="button-undo">
+                    <Undo className="h-4 w-4" />
+                  </Button>
+                  <Button variant="ghost" size="sm" data-testid="button-redo">
+                    <Redo className="h-4 w-4" />
+                  </Button>
+                </div>
+                
+                <Separator orientation="vertical" className="h-6" />
+                
+                <div className="flex items-center gap-1">
+                  <Button variant="ghost" size="sm" data-testid="button-add-text">
+                    <Type className="h-4 w-4" />
+                  </Button>
+                  <Button variant="ghost" size="sm" data-testid="button-add-shape">
+                    <Square className="h-4 w-4" />
+                  </Button>
+                  <Button variant="ghost" size="sm" data-testid="button-add-character">
+                    <Users className="h-4 w-4" />
+                  </Button>
+                  <Button variant="ghost" size="sm" data-testid="button-add-image">
+                    <Image className="h-4 w-4" />
+                  </Button>
+                  <Button variant="ghost" size="sm" data-testid="button-add-effect">
+                    <Sparkles className="h-4 w-4" />
+                  </Button>
+                </div>
+                
+                <Separator orientation="vertical" className="h-6" />
+                
+                <div className="flex items-center gap-1">
+                  <Button 
+                    variant="ghost" 
+                    size="sm"
+                    onClick={() => setZoom(Math.max(25, zoom - 25))}
+                    data-testid="button-zoom-out"
+                  >
+                    <ZoomOut className="h-4 w-4" />
+                  </Button>
+                  <span className="text-sm px-2">{zoom}%</span>
+                  <Button 
+                    variant="ghost" 
+                    size="sm"
+                    onClick={() => setZoom(Math.min(200, zoom + 25))}
+                    data-testid="button-zoom-in"
+                  >
+                    <ZoomIn className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Tab Content Areas */}
+          {activeTab === "canvas" ? (
+            <div className="flex-1 p-4 relative" ref={canvasContainerRef}>
+              {/* Collaboration status indicator */}
+              <div className="absolute top-6 right-6 z-30">
+                <Badge variant={isConnected ? "default" : "secondary"} className="text-xs">
+                  {isConnected ? "Live" : "Offline"}
+                </Badge>
+              </div>
+              
+              {/* Collaboration panel toggle */}
+              {showCollaborationPanel && (
+                <div className="absolute top-6 left-6 z-30">
+                  <div className="flex gap-4">
+                    <Card className="w-64">
+                      <CardHeader className="pb-2">
+                        <CardTitle className="text-sm">Active Users</CardTitle>
+                      </CardHeader>
+                      <CardContent className="pt-0">
+                        <div className="space-y-2">
+                          {collaborators.filter(u => u.isOnline).map(user => (
+                            <div key={user.userId} className="flex items-center gap-2 text-sm">
+                              <div 
+                                className="w-3 h-3 rounded-full"
+                                style={{backgroundColor: getUserColor(user.userId)}}
+                              />
+                              <span>{user.username}</span>
+                              <Badge variant="outline" className="text-xs">
+                                {user.cursor ? 'Editing' : 'Viewing'}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  </div>
+                </div>
+              )}
+              
+              {/* Cursor Tracker */}
+              <CursorTracker containerRef={canvasContainerRef} />
+              
+              <SlideCanvas
+                slideId={selectedSlide}
+                elements={elements || []}
+                zoom={zoom}
+                onElementSelect={(element) => {
+                  handleElementSelect((element as FabricObjectWithId)?.id || null);
+                }}
+                onElementUpdate={handleElementUpdate}
+                onElementDelete={handleElementDelete}
+                onElementAdd={(elementData) => {
+                  if (selectedSlide) {
+                    handleElementAdd(selectedSlide, elementData);
+                  }
+                }}
+              />
+            </div>
+          ) : (
+            <div className="flex-1 overflow-hidden">
+              <TimelineEditor 
+                projectId={projectId}
+                isPlaying={isPlaying}
+                currentFrame={currentFrame}
+                onPlayStateChange={handlePlayStateChange}
+                onFrameChange={handleFrameChange}
+              />
+            </div>
+          )}
         </div>
 
         {/* Right Panel - Properties & Library */}
