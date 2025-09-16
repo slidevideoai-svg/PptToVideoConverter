@@ -10,6 +10,7 @@ import Upload from "@/pages/upload";
 import Projects from "@/pages/projects";
 import Templates from "@/pages/templates";
 import Settings from "@/pages/settings";
+import SlideEditor from "@/pages/slide-editor";
 import Login from "@/pages/login";
 import Register from "@/pages/register";
 import NotFound from "@/pages/not-found";
@@ -42,6 +43,11 @@ function Router() {
       <Route path="/settings">
         <ProtectedRoute>
           <Settings />
+        </ProtectedRoute>
+      </Route>
+      <Route path="/projects/:projectId/editor">
+        <ProtectedRoute>
+          <SlideEditor />
         </ProtectedRoute>
       </Route>
       <Route component={NotFound} />

@@ -37,6 +37,7 @@ export interface IStorage {
   
   // Slide Element operations
   getSlideElementsBySlideId(slideId: string): Promise<SlideElement[]>;
+  getSlideElement(id: string): Promise<SlideElement | undefined>;
   createSlideElement(element: InsertSlideElement & { slideId: string }): Promise<SlideElement>;
   updateSlideElement(id: string, updates: Partial<InsertSlideElement>): Promise<SlideElement | undefined>;
   deleteSlideElement(id: string): Promise<boolean>;
@@ -188,6 +189,11 @@ export class DatabaseStorage implements IStorage {
   // Slide Element operations
   async getSlideElementsBySlideId(slideId: string): Promise<SlideElement[]> {
     return await db.select().from(slideElements).where(eq(slideElements.slideId, slideId));
+  }
+
+  async getSlideElement(id: string): Promise<SlideElement | undefined> {
+    const [element] = await db.select().from(slideElements).where(eq(slideElements.id, id));
+    return element || undefined;
   }
 
   async createSlideElement(elementData: InsertSlideElement & { slideId: string }): Promise<SlideElement> {

@@ -55,3 +55,28 @@ export interface Template {
   createdAt: Date;
   updatedAt: Date;
 }
+
+export interface Slide {
+  id: string;
+  projectId: string | null;
+  slideNumber: number;
+  title: string | null;
+  content: Record<string, any> | null;
+  duration: number | null;
+  transition: string | null;
+  background: { type: string; value: string } | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SlideElement {
+  id: string;
+  slideId: string | null;
+  type: string; // character, text, image, effect, animation
+  content: Record<string, any> | null;
+  position: { x: number; y: number; width: number; height: number } | null;
+  animation: { type: string; duration: number; delay: number } | null;
+  zIndex: number | null;
+  createdAt: Date;
+  updatedAt: Date;
+}

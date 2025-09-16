@@ -1,10 +1,11 @@
-import { FileText, Video, AlertTriangle, Check, Clock, Play, Download, RotateCcw, Trash2, Eye } from "lucide-react";
+import { FileText, Video, AlertTriangle, Check, Clock, Play, Download, RotateCcw, Trash2, Eye, Edit } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import ProgressBar from "./progress-bar";
 import { Project, ProjectStatus } from "@/lib/types";
 import { formatDistanceToNow } from "date-fns";
+import { Link } from "wouter";
 
 interface ProjectCardProps {
   project: Project;
@@ -149,6 +150,17 @@ export default function ProjectCard({ project, onRetry, onDelete }: ProjectCardP
         <div className="flex items-center space-x-2">
           {project.status === 'completed' && (
             <>
+              <Link href={`/projects/${project.id}/editor`}>
+                <Button 
+                  variant="ghost" 
+                  size="sm" 
+                  className="text-muted-foreground hover:text-primary"
+                  data-testid={`button-edit-slides-${project.id}`}
+                >
+                  <Edit className="mr-1 h-4 w-4" />
+                  Edit Slides
+                </Button>
+              </Link>
               <Button 
                 variant="ghost" 
                 size="sm" 

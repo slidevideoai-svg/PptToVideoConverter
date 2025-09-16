@@ -1,7 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema } from "@shared/schema";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
@@ -415,6 +415,252 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ message: "Failed to delete template" });
+    }
+  });
+
+  // Slide routes
+  
+  // Get all slides for a project
+  app.get("/api/projects/:projectId/slides", requireAuth, async (req, res) => {
+    try {
+      // First check if project exists and user owns it
+      const project = await storage.getProject(req.params.projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const slides = await storage.getSlidesByProjectId(req.params.projectId);
+      res.json(slides);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch slides" });
+    }
+  });
+
+  // Create new slide for a project
+  app.post("/api/projects/:projectId/slides", requireAuth, async (req, res) => {
+    try {
+      // First check if project exists and user owns it
+      const project = await storage.getProject(req.params.projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const slideData = insertSlideSchema.parse(req.body);
+      const slide = await storage.createSlide({
+        ...slideData,
+        projectId: req.params.projectId
+      });
+      
+      res.status(201).json(slide);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create slide" });
+    }
+  });
+
+  // Update slide
+  app.put("/api/slides/:id", requireAuth, async (req, res) => {
+    try {
+      // First check if slide exists
+      const slide = await storage.getSlide(req.params.id);
+      if (!slide) {
+        return res.status(404).json({ message: "Slide not found" });
+      }
+      
+      // Check if user owns the project this slide belongs to
+      const project = await storage.getProject(slide.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = insertSlideSchema.partial().parse(req.body);
+      const updatedSlide = await storage.updateSlide(req.params.id, updates);
+      res.json(updatedSlide);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update slide" });
+    }
+  });
+
+  // Delete slide
+  app.delete("/api/slides/:id", requireAuth, async (req, res) => {
+    try {
+      // First check if slide exists
+      const slide = await storage.getSlide(req.params.id);
+      if (!slide) {
+        return res.status(404).json({ message: "Slide not found" });
+      }
+      
+      // Check if user owns the project this slide belongs to
+      const project = await storage.getProject(slide.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteSlide(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete slide" });
+    }
+  });
+
+  // Slide Element routes
+  
+  // Get all elements for a slide
+  app.get("/api/slides/:slideId/elements", requireAuth, async (req, res) => {
+    try {
+      // First check if slide exists
+      const slide = await storage.getSlide(req.params.slideId);
+      if (!slide) {
+        return res.status(404).json({ message: "Slide not found" });
+      }
+      
+      // Check if user owns the project this slide belongs to
+      const project = await storage.getProject(slide.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const elements = await storage.getSlideElementsBySlideId(req.params.slideId);
+      res.json(elements);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch slide elements" });
+    }
+  });
+
+  // Create new slide element
+  app.post("/api/slides/:slideId/elements", requireAuth, async (req, res) => {
+    try {
+      // First check if slide exists
+      const slide = await storage.getSlide(req.params.slideId);
+      if (!slide) {
+        return res.status(404).json({ message: "Slide not found" });
+      }
+      
+      // Check if user owns the project this slide belongs to
+      const project = await storage.getProject(slide.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const elementData = insertSlideElementSchema.parse(req.body);
+      const element = await storage.createSlideElement({
+        ...elementData,
+        slideId: req.params.slideId
+      });
+      
+      res.status(201).json(element);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create slide element" });
+    }
+  });
+
+  // Update slide element
+  app.put("/api/slide-elements/:id", requireAuth, async (req, res) => {
+    try {
+      // Get the element first to check ownership
+      const element = await storage.getSlideElement(req.params.id);
+      
+      if (!element) {
+        return res.status(404).json({ message: "Slide element not found" });
+      }
+      
+      // Check if slide exists
+      const slide = await storage.getSlide(element.slideId!);
+      if (!slide) {
+        return res.status(404).json({ message: "Slide not found" });
+      }
+      
+      // Check if user owns the project this slide belongs to
+      const project = await storage.getProject(slide.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = insertSlideElementSchema.partial().parse(req.body);
+      const updatedElement = await storage.updateSlideElement(req.params.id, updates);
+      res.json(updatedElement);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update slide element" });
+    }
+  });
+
+  // Delete slide element
+  app.delete("/api/slide-elements/:id", requireAuth, async (req, res) => {
+    try {
+      // Get the element first to check ownership
+      const element = await storage.getSlideElement(req.params.id);
+      
+      if (!element) {
+        return res.status(404).json({ message: "Slide element not found" });
+      }
+      
+      // Check if slide exists
+      const slide = await storage.getSlide(element.slideId!);
+      if (!slide) {
+        return res.status(404).json({ message: "Slide not found" });
+      }
+      
+      // Check if user owns the project this slide belongs to
+      const project = await storage.getProject(slide.projectId!);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteSlideElement(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete slide element" });
     }
   });
 
