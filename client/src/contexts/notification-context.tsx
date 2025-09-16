@@ -166,70 +166,13 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     },
   });
 
-  // WebSocket connection management
+  // WebSocket connection management (disabled for stability)
   const connect = useCallback(() => {
-    if (!user || wsRef.current?.readyState === WebSocket.OPEN) {
-      return;
-    }
-
-    try {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws/collaboration?projectId=notifications&sessionId=${user.id}`;
-      
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        console.log('Notification WebSocket connected');
-        setIsConnected(true);
-        reconnectAttempts.current = 0;
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const message = JSON.parse(event.data);
-          
-          if (message.type === 'notification') {
-            const notification = message.data as Notification;
-            
-            // Add new notification to state
-            setNotifications(prev => [notification, ...prev]);
-            setUnreadCount(prev => prev + 1);
-            
-            // Show toast notification
-            showToast(notification);
-            
-            // Invalidate queries to refresh data
-            queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
-            queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
-          }
-        } catch (error) {
-          console.error('Error parsing WebSocket message:', error);
-        }
-      };
-
-      ws.onclose = () => {
-        console.log('Notification WebSocket disconnected');
-        setIsConnected(false);
-        
-        // Attempt to reconnect with exponential backoff
-        if (user && reconnectAttempts.current < 5) {
-          const delay = Math.min(1000 * Math.pow(2, reconnectAttempts.current), 30000);
-          reconnectTimeoutRef.current = setTimeout(() => {
-            reconnectAttempts.current++;
-            connect();
-          }, delay);
-        }
-      };
-
-      ws.onerror = (error) => {
-        console.error('Notification WebSocket error:', error);
-        setIsConnected(false);
-      };
-    } catch (error) {
-      console.error('Error creating WebSocket connection:', error);
-    }
-  }, [user, queryClient]);
+    // Temporarily disabled to prevent connection loops
+    // The notification system works via HTTP polling instead
+    console.log('WebSocket notifications disabled - using HTTP polling');
+    setIsConnected(false);
+  }, []);
 
   const disconnect = useCallback(() => {
     if (reconnectTimeoutRef.current) {

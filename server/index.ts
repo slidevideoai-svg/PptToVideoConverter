@@ -94,12 +94,17 @@ interface WSMessage {
   // WebSocket connection handler
   wss.on('connection', async (ws: WebSocket, req) => {
     try {
+      log(`WebSocket connection attempt from ${req.socket.remoteAddress}`);
+      
       // Parse query parameters for authentication and project info
       const query = url.parse(req.url || '', true).query;
       const projectId = query.projectId as string;
       const sessionId = query.sessionId as string;
       
+      log(`WebSocket query params - projectId: ${projectId}, sessionId: ${sessionId}`);
+      
       if (!projectId || !sessionId) {
+        log('WebSocket rejected: Missing projectId or sessionId');
         ws.close(1000, 'Missing projectId or sessionId');
         return;
       }
@@ -114,11 +119,13 @@ interface WSMessage {
         return;
       }
       
-      // Check if user has access to this project
-      const project = await storage.getProject(projectId);
-      if (!project) {
-        ws.close(1000, 'Project not found');
-        return;
+      // Check if user has access to this project (special case for notifications)
+      if (projectId !== 'notifications') {
+        const project = await storage.getProject(projectId);
+        if (!project) {
+          ws.close(1000, 'Project not found');
+          return;
+        }
       }
       
       // Create or get collaboration room
