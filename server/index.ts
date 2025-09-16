@@ -327,12 +327,13 @@ interface WSMessage {
     const room = collaborationRooms.get(projectId);
     if (!room) return;
     
-    for (const [userId, user] of room.users) {
-      if (excludeUserId && userId === excludeUserId) continue;
+    // Convert Map to Array for iteration
+    Array.from(room.users.entries()).forEach(([userId, user]) => {
+      if (excludeUserId && userId === excludeUserId) return;
       if (user.ws.readyState === WebSocket.OPEN) {
         sendToUser(user.ws, message);
       }
-    }
+    });
   }
   
   // Send message to specific user
@@ -378,13 +379,14 @@ interface WSMessage {
     const now = new Date();
     const inactiveTimeout = 5 * 60 * 1000; // 5 minutes
     
-    for (const [wsKey, user] of userSessions) {
+    // Convert Map to Array for iteration
+    Array.from(userSessions.entries()).forEach(([wsKey, user]) => {
       if (now.getTime() - user.lastActivity.getTime() > inactiveTimeout) {
         log(`Cleaning up inactive connection for user ${user.username}`);
         user.ws.close(1000, 'Inactive connection');
         handleUserDisconnect(user);
       }
-    }
+    });
   }, 60000); // Check every minute
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
