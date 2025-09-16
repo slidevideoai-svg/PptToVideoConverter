@@ -33,6 +33,21 @@ const upload = multer({
   }
 });
 
+// Configure multer for audio uploads
+const audioUpload = multer({
+  dest: 'uploads/audio/',
+  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB limit for audio files
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['.mp3', '.wav', '.ogg', '.m4a', '.aac'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (allowedTypes.includes(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only MP3, WAV, OGG, M4A, and AAC audio files are allowed'));
+    }
+  }
+});
+
 // Authentication middleware
 function requireAuth(req: Request, res: Response, next: NextFunction) {
   if (!req.session.userId) {
@@ -1627,6 +1642,192 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Invalid data", errors: error.errors });
       }
       res.status(500).json({ message: "Failed to update audio track" });
+    }
+  });
+
+  // Delete audio track
+  app.delete("/api/audio/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      
+      // Verify ownership
+      const audioTrack = await storage.getAudioTrack(id);
+      if (!audioTrack) return res.status(404).json({ message: "Audio track not found" });
+      
+      const scene = await storage.getScene(audioTrack.sceneId!);
+      const timeline = await storage.getTimeline(scene!.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const success = await storage.deleteAudioTrack(id);
+      if (!success) {
+        return res.status(404).json({ message: "Audio track not found" });
+      }
+      
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete audio track" });
+    }
+  });
+
+  // Audio file upload endpoints
+  app.post("/api/projects/:projectId/audio/upload", requireAuth, audioUpload.single('audio'), async (req, res) => {
+    try {
+      const { projectId } = req.params;
+      
+      // Verify project ownership
+      const project = await storage.getProject(projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      if (!req.file) {
+        return res.status(400).json({ message: "No audio file uploaded" });
+      }
+
+      // Create audio metadata
+      const audioFileInfo = {
+        originalName: req.file.originalname,
+        filename: req.file.filename,
+        size: req.file.size,
+        mimetype: req.file.mimetype,
+        path: req.file.path,
+        projectId: projectId,
+        uploadedAt: new Date().toISOString()
+      };
+      
+      res.status(201).json({
+        id: req.file.filename,
+        name: req.file.originalname,
+        url: `/uploads/audio/${req.file.filename}`,
+        size: req.file.size,
+        duration: null, // Will be calculated client-side
+        format: path.extname(req.file.originalname).substring(1).toUpperCase(),
+        uploadedAt: audioFileInfo.uploadedAt
+      });
+    } catch (error) {
+      console.error('Audio upload error:', error);
+      res.status(500).json({ message: "Failed to upload audio file" });
+    }
+  });
+
+  // Audio file library - get uploaded audio files for project
+  app.get("/api/projects/:projectId/audio/library", requireAuth, async (req, res) => {
+    try {
+      const { projectId } = req.params;
+      
+      // Verify project ownership
+      const project = await storage.getProject(projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      // For now, scan the uploads/audio directory for files
+      // In production, this should be stored in database
+      const audioDir = path.join(process.cwd(), 'uploads/audio');
+      
+      try {
+        const files = fs.readdirSync(audioDir);
+        const audioFiles = files
+          .filter(file => {
+            const ext = path.extname(file).toLowerCase();
+            return ['.mp3', '.wav', '.ogg', '.m4a', '.aac'].includes(ext);
+          })
+          .map(file => {
+            const filePath = path.join(audioDir, file);
+            const stats = fs.statSync(filePath);
+            return {
+              id: file,
+              name: file,
+              url: `/uploads/audio/${file}`,
+              size: stats.size,
+              format: path.extname(file).substring(1).toUpperCase(),
+              uploadedAt: stats.mtime.toISOString()
+            };
+          })
+          .sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+        
+        res.json(audioFiles);
+      } catch (error) {
+        // Directory doesn't exist or is empty
+        res.json([]);
+      }
+    } catch (error) {
+      console.error('Audio library error:', error);
+      res.status(500).json({ message: "Failed to fetch audio library" });
+    }
+  });
+
+  // Create audio track from uploaded file
+  app.post("/api/scenes/:sceneId/audio/from-file", requireAuth, async (req, res) => {
+    try {
+      const { sceneId } = req.params;
+      const { fileId, name, trackType = 'music', startFrame = 0, duration } = req.body;
+      
+      if (!fileId || !name || !duration) {
+        return res.status(400).json({ message: "fileId, name, and duration are required" });
+      }
+      
+      // Verify ownership
+      const scene = await storage.getScene(sceneId);
+      if (!scene) return res.status(404).json({ message: "Scene not found" });
+      
+      const timeline = await storage.getTimeline(scene.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      // Verify audio file exists
+      const audioFilePath = path.join(process.cwd(), 'uploads/audio', fileId);
+      if (!fs.existsSync(audioFilePath)) {
+        return res.status(404).json({ message: "Audio file not found" });
+      }
+      
+      // Get next track number
+      const existingTracks = await storage.getAudioTracksBySceneId(sceneId);
+      const trackNumber = Math.max(0, ...existingTracks.map(t => t.trackNumber || 0)) + 1;
+      
+      const audioTrackData = {
+        name,
+        trackType,
+        trackNumber,
+        sourceUrl: `/uploads/audio/${fileId}`,
+        sourceType: 'upload',
+        duration: Math.floor(duration * (timeline?.fps || 30)), // Convert seconds to frames
+        startFrame,
+        endFrame: startFrame + Math.floor(duration * (timeline?.fps || 30)),
+        volume: 1.0,
+        pan: 0.0,
+        pitch: 1.0,
+        effects: [],
+        fadeIn: 0,
+        fadeOut: 0,
+        isVisible: true,
+        isLocked: false,
+        isMuted: false
+      };
+      
+      const audioTrack = await storage.createAudioTrack({ ...audioTrackData, sceneId });
+      res.status(201).json(audioTrack);
+    } catch (error) {
+      console.error('Create audio track error:', error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create audio track from file" });
     }
   });
 

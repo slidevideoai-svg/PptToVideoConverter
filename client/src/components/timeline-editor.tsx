@@ -33,6 +33,7 @@ import {
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useCollaboration } from "@/contexts/collaboration-context";
+import { getAudioEngine, initializeAudioEngine, type TimeUpdateInfo } from "@/lib/audio-engine";
 import type { 
   Timeline, 
   Scene, 
@@ -69,6 +70,26 @@ const MIN_ZOOM = 10; // 10 pixels per second
 const MAX_ZOOM = 200; // 200 pixels per second
 const DEFAULT_ZOOM = 50;
 
+// Track color mapping
+const TRACK_TYPE_COLORS = {
+  music: "bg-blue-500 text-white",
+  narration: "bg-green-500 text-white", 
+  sfx: "bg-orange-500 text-white",
+  ambient: "bg-purple-500 text-white"
+};
+
+// Helper functions
+const getTrackTypeColor = (trackType: string) => {
+  return TRACK_TYPE_COLORS[trackType as keyof typeof TRACK_TYPE_COLORS] || "bg-gray-500 text-white";
+};
+
+const formatDuration = (seconds: number) => {
+  if (!seconds) return "0:00";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+};
+
 export default function TimelineEditor({ 
   projectId, 
   isPlaying: externalIsPlaying, 
@@ -93,6 +114,8 @@ export default function TimelineEditor({
   const timelineRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
   const animationFrameRef = useRef<number | null>(null);
+  const audioEngine = getAudioEngine();
+  const [isAudioEngineInitialized, setIsAudioEngineInitialized] = useState(false);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   
@@ -385,6 +408,50 @@ export default function TimelineEditor({
     return clampFrame(frame);
   }, [timeline, timelineState.snapToGrid, keyframes, clampFrame]);
 
+  // Initialize audio engine
+  useEffect(() => {
+    const initEngine = async () => {
+      try {
+        const initialized = await initializeAudioEngine();
+        setIsAudioEngineInitialized(initialized);
+        if (!initialized) {
+          toast({
+            title: "Audio Error",
+            description: "Failed to initialize audio engine. Audio features may not work.",
+            variant: "destructive"
+          });
+        }
+      } catch (error) {
+        console.error('Failed to initialize audio engine:', error);
+        toast({
+          title: "Audio Error", 
+          description: "Audio engine initialization failed",
+          variant: "destructive"
+        });
+      }
+    };
+
+    initEngine();
+
+    // Setup time update callback to sync with audio engine
+    const unsubscribeTimeUpdate = audioEngine.onTimeUpdate((info: TimeUpdateInfo) => {
+      if (info.isPlaying) {
+        setTimelineState(prev => ({
+          ...prev,
+          currentFrame: info.currentFrame,
+          isPlaying: info.isPlaying
+        }));
+        onFrameChange?.(info.currentFrame);
+      }
+    });
+
+    // Cleanup on unmount
+    return () => {
+      unsubscribeTimeUpdate();
+      audioEngine.dispose();
+    };
+  }, [audioEngine, toast, onFrameChange]);
+
   // Select first scene by default when scenes are loaded
   useEffect(() => {
     if (scenes && scenes.length > 0 && !timelineState.selectedScene) {
@@ -412,6 +479,45 @@ export default function TimelineEditor({
     }
   }, [timelinesLoading, timelines, createTimelineMutation]);
 
+  // Load audio tracks and setup timeline metadata in engine
+  useEffect(() => {
+    if (audioTracks && isAudioEngineInitialized && timeline) {
+      const promises = audioTracks.map(async (track) => {
+        if (track.sourceUrl) {
+          const success = await audioEngine.loadTrack(track.id, track.sourceUrl, {
+            startFrame: track.startFrame,
+            endFrame: track.endFrame,
+            duration: track.duration
+          });
+          
+          if (success) {
+            // Set initial engine state to match track data
+            audioEngine.setTrackVolume(track.id, track.volume || 1.0);
+            audioEngine.setTrackPan(track.id, track.pan || 0.0);
+            audioEngine.setTrackMute(track.id, track.isMuted || false);
+          } else {
+            toast({
+              title: "Audio Error",
+              description: `Failed to load audio track: ${track.name}`,
+              variant: "destructive"
+            });
+          }
+        }
+      });
+      
+      Promise.all(promises).then(() => {
+        // Set timeline metadata in audio engine
+        const tracksMetadata = audioTracks.map(track => ({
+          id: track.id,
+          startFrame: track.startFrame,
+          endFrame: track.endFrame,
+          duration: track.duration
+        }));
+        audioEngine.setTimelineMetadata(tracksMetadata, timeline.fps);
+      });
+    }
+  }, [audioTracks, isAudioEngineInitialized, timeline, audioEngine, toast]);
+
   // Sync with external playback state
   useEffect(() => {
     if (externalIsPlaying !== undefined && externalIsPlaying !== timelineState.isPlaying) {
@@ -420,8 +526,17 @@ export default function TimelineEditor({
         isPlaying: externalIsPlaying,
         playbackStartTime: externalIsPlaying ? Date.now() - (prev.currentFrame / (timeline?.fps || 30) * 1000) : null,
       }));
+      
+      // Sync audio engine with external state
+      if (isAudioEngineInitialized && timeline) {
+        if (externalIsPlaying) {
+          audioEngine.playAllAtFrame(timelineState.currentFrame, timeline.fps);
+        } else {
+          audioEngine.pauseAll();
+        }
+      }
     }
-  }, [externalIsPlaying, timelineState.isPlaying, timeline]);
+  }, [externalIsPlaying, timelineState.isPlaying, timelineState.currentFrame, timeline, isAudioEngineInitialized, audioEngine]);
 
   // Sync with external current frame
   useEffect(() => {
@@ -430,8 +545,13 @@ export default function TimelineEditor({
         ...prev,
         currentFrame: externalCurrentFrame,
       }));
+      
+      // Sync audio engine with external frame
+      if (isAudioEngineInitialized && timeline) {
+        audioEngine.seekToFrame(externalCurrentFrame, timeline.fps);
+      }
     }
-  }, [externalCurrentFrame, timelineState.currentFrame, timelineState.isPlaying]);
+  }, [externalCurrentFrame, timelineState.currentFrame, timelineState.isPlaying, isAudioEngineInitialized, timeline, audioEngine]);
 
   // Update playhead position from timeline data
   useEffect(() => {
@@ -443,53 +563,26 @@ export default function TimelineEditor({
     }
   }, [timeline, timelineState.isPlaying, externalCurrentFrame]);
 
-  // Animation loop for playback
+  // Handle timeline end detection
   useEffect(() => {
-    if (timelineState.isPlaying && timeline) {
-      const animate = () => {
-        if (!timelineState.playbackStartTime) return;
-
-        const elapsed = (Date.now() - timelineState.playbackStartTime) / 1000;
-        const newFrame = Math.floor(elapsed * timeline.fps);
-        
-        if (newFrame >= timeline.totalFrames - 1) {
-          // Stop at end (totalFrames - 1 is max valid frame)
-          const endFrame = timeline.totalFrames - 1;
-          setTimelineState(prev => ({
-            ...prev,
-            isPlaying: false,
-            currentFrame: endFrame,
-            playbackStartTime: null,
-          }));
-          onPlayStateChange?.(false);
-          onFrameChange?.(endFrame);
-          return;
-        }
-
-        const clampedFrame = clampFrame(newFrame);
-        setTimelineState(prev => ({
-          ...prev,
-          currentFrame: clampedFrame,
-        }));
-        onFrameChange?.(clampedFrame);
-
-        animationFrameRef.current = requestAnimationFrame(animate);
-      };
-
-      animationFrameRef.current = requestAnimationFrame(animate);
-    } else {
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-        animationFrameRef.current = null;
+    if (timelineState.isPlaying && timeline && timelineState.currentFrame >= timeline.totalFrames - 1) {
+      // Stop at end (totalFrames - 1 is max valid frame)
+      const endFrame = timeline.totalFrames - 1;
+      setTimelineState(prev => ({
+        ...prev,
+        isPlaying: false,
+        currentFrame: endFrame,
+        playbackStartTime: null,
+      }));
+      onPlayStateChange?.(false);
+      onFrameChange?.(endFrame);
+      
+      // Stop audio engine
+      if (isAudioEngineInitialized) {
+        audioEngine.stopAll();
       }
     }
-
-    return () => {
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-    };
-  }, [timelineState.isPlaying, timelineState.playbackStartTime, timeline]);
+  }, [timelineState.isPlaying, timelineState.currentFrame, timeline, onPlayStateChange, onFrameChange, isAudioEngineInitialized, audioEngine]);
 
   // Update timeline playhead in database (debounced)
   useEffect(() => {
@@ -506,8 +599,8 @@ export default function TimelineEditor({
   }, [timelineState.currentFrame, timeline, timelineState.isPlaying, updateTimelineMutation]);
 
   // Event handlers
-  const handlePlayPause = () => {
-    if (!timeline) return;
+  const handlePlayPause = async () => {
+    if (!timeline || !isAudioEngineInitialized) return;
     
     const newIsPlaying = !timelineState.isPlaying;
     
@@ -517,11 +610,18 @@ export default function TimelineEditor({
       playbackStartTime: newIsPlaying ? Date.now() - (prev.currentFrame / timeline.fps * 1000) : null,
     }));
     
+    // Control audio engine
+    if (newIsPlaying) {
+      await audioEngine.playAllAtFrame(timelineState.currentFrame, timeline.fps);
+    } else {
+      audioEngine.pauseAll();
+    }
+    
     // Notify parent component
     onPlayStateChange?.(newIsPlaying);
   };
 
-  const handleStop = () => {
+  const handleStop = async () => {
     const newFrame = 0;
     setTimelineState(prev => ({
       ...prev,
@@ -530,12 +630,18 @@ export default function TimelineEditor({
       playbackStartTime: null,
     }));
     
+    // Stop and reset audio engine
+    if (isAudioEngineInitialized && timeline) {
+      audioEngine.stopAll();
+      await audioEngine.seekToFrame(newFrame, timeline.fps);
+    }
+    
     // Notify parent components
     onPlayStateChange?.(false);
     onFrameChange?.(newFrame);
   };
 
-  const handleTimelineClick = (event: React.MouseEvent<HTMLDivElement>) => {
+  const handleTimelineClick = async (event: React.MouseEvent<HTMLDivElement>) => {
     if (!timeline || !timelineRef.current) return;
     
     const rect = timelineRef.current.getBoundingClientRect();
@@ -549,6 +655,11 @@ export default function TimelineEditor({
       isPlaying: false,
       playbackStartTime: null,
     }));
+    
+    // Seek audio engine to new frame position
+    if (isAudioEngineInitialized) {
+      await audioEngine.seekToFrame(frame, timeline.fps);
+    }
     
     // Notify parent components
     onPlayStateChange?.(false);
@@ -993,17 +1104,21 @@ export default function TimelineEditor({
                     className="w-6 h-6 p-0"
                     onClick={(e) => {
                       e.stopPropagation();
-                      // TODO: Toggle track mute
+                      // TODO: Toggle track mute via audio engine
                     }}
                   >
                     {track.isMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
                   </Button>
                   
-                  <Badge variant="secondary" className="text-xs">
+                  <Badge variant="secondary" className={`text-xs ${getTrackTypeColor(track.trackType)}`}>
                     {track.trackType}
                   </Badge>
                   
                   <span className="flex-1 truncate">{track.name}</span>
+                  
+                  <div className="text-xs text-muted-foreground">
+                    {formatDuration(track.duration / (timeline?.fps || 30))}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1101,31 +1216,134 @@ export default function TimelineEditor({
 
               {/* Audio Track Bars and Keyframes */}
               {audioTracks?.map((track, trackIndex) => {
-                const yOffset = (visualElements?.length || 0) * 40 + trackIndex * 40;
+                const yOffset = (visualElements?.length || 0) * 40 + trackIndex * 60;
+                const trackWidth = frameToPixel(track.duration);
+                const isSelected = timelineState.selectedElement === track.id;
+                
                 return (
                   <div key={track.id} className="relative">
-                    {/* Track bar */}
+                    {/* Enhanced Audio Track bar with waveform */}
                     <div
-                      className="absolute h-8 bg-green-500/30 border border-green-500 rounded"
+                      className={`absolute h-12 rounded border-2 overflow-hidden cursor-pointer transition-all ${
+                        isSelected
+                          ? 'border-blue-400 shadow-lg'
+                          : 'border-gray-400/50 hover:border-gray-400'
+                      }`}
                       style={{
                         left: frameToPixel(track.startFrame),
-                        width: frameToPixel(track.duration),
+                        width: trackWidth,
                         top: yOffset + 10,
+                        background: `linear-gradient(to bottom, ${
+                          track.trackType === 'music' ? 'rgba(59, 130, 246, 0.3)' :
+                          track.trackType === 'narration' ? 'rgba(34, 197, 94, 0.3)' :
+                          track.trackType === 'sfx' ? 'rgba(249, 115, 22, 0.3)' :
+                          'rgba(168, 85, 247, 0.3)'
+                        }, rgba(0, 0, 0, 0.1))`
                       }}
-                    />
+                      onClick={() => setTimelineState(prev => ({ ...prev, selectedElement: track.id }))}
+                      data-testid={`timeline-audio-track-${track.id}`}
+                    >
+                      {/* Track header */}
+                      <div className="flex items-center justify-between px-2 py-1 h-4 bg-black/20">
+                        <div className="flex items-center gap-1">
+                          <div className={`px-1 py-0.5 rounded text-xs font-medium ${getTrackTypeColor(track.trackType)}`}>
+                            {track.trackType.slice(0, 3).toUpperCase()}
+                          </div>
+                          <span className="text-xs text-white font-medium truncate max-w-20">
+                            {track.name}
+                          </span>
+                        </div>
+                        
+                        <div className="flex items-center gap-1">
+                          {track.isMuted && <VolumeX className="h-3 w-3 text-red-400" />}
+                          <span className="text-xs text-gray-300">
+                            {formatDuration(track.duration / (timeline?.fps || 30))}
+                          </span>
+                        </div>
+                      </div>
+                      
+                      {/* Simplified waveform visualization */}
+                      <div className="h-8 flex items-center px-1 relative overflow-hidden">
+                        {/* Generate simplified waveform bars */}
+                        {Array.from({ length: Math.min(Math.floor(trackWidth / 4), 50) }, (_, i) => {
+                          const barHeight = Math.random() * 20 + 4; // Random height for demo
+                          const opacity = 0.4 + Math.random() * 0.4;
+                          return (
+                            <div
+                              key={i}
+                              className={`w-1 mx-0.5 rounded-sm ${
+                                track.trackType === 'music' ? 'bg-blue-400' :
+                                track.trackType === 'narration' ? 'bg-green-400' :
+                                track.trackType === 'sfx' ? 'bg-orange-400' :
+                                'bg-purple-400'
+                              }`}
+                              style={{ 
+                                height: `${barHeight}px`,
+                                opacity: opacity
+                              }}
+                            />
+                          );
+                        })}
+                        
+                        {/* Playback progress overlay */}
+                        {timelineState.isPlaying && (
+                          <div 
+                            className="absolute top-0 left-0 h-full bg-white/20 transition-all"
+                            style={{ 
+                              width: `${Math.max(0, Math.min(100, 
+                                ((timelineState.currentFrame - track.startFrame) / track.duration) * 100
+                              ))}%`
+                            }}
+                          />
+                        )}
+                      </div>
+                      
+                      {/* Volume indicator bar */}
+                      <div 
+                        className="absolute bottom-0 left-0 h-0.5 bg-green-400 transition-all"
+                        style={{ width: `${(track.volume || 1.0) * 100}%` }}
+                      />
+                    </div>
+                    
+                    {/* Resize handles */}
+                    {isSelected && (
+                      <>
+                        <div
+                          className="absolute w-2 h-12 cursor-ew-resize bg-blue-500/70 hover:bg-blue-500 rounded-l"
+                          style={{
+                            left: frameToPixel(track.startFrame) - 1,
+                            top: yOffset + 10,
+                          }}
+                          title="Resize track start"
+                        />
+                        <div
+                          className="absolute w-2 h-12 cursor-ew-resize bg-blue-500/70 hover:bg-blue-500 rounded-r"
+                          style={{
+                            left: frameToPixel(track.startFrame) + trackWidth - 1,
+                            top: yOffset + 10,
+                          }}
+                          title="Resize track end"
+                        />
+                      </>
+                    )}
                     
                     {/* Keyframes for this track */}
                     {keyframes?.filter(kf => kf.audioTrackId === track.id).map((keyframe) => (
                       <div
                         key={keyframe.id}
-                        className={`absolute w-3 h-3 rounded-full cursor-pointer border-2 ${
+                        className={`absolute w-3 h-3 rounded-full cursor-pointer border-2 shadow-sm ${
                           timelineState.selectedKeyframes.includes(keyframe.id)
                             ? "bg-yellow-400 border-yellow-600"
-                            : "bg-green-600 border-green-800"
+                            : `${
+                              track.trackType === 'music' ? 'bg-blue-600 border-blue-800' :
+                              track.trackType === 'narration' ? 'bg-green-600 border-green-800' :
+                              track.trackType === 'sfx' ? 'bg-orange-600 border-orange-800' :
+                              'bg-purple-600 border-purple-800'
+                            }`
                         }`}
                         style={{
                           left: frameToPixel(keyframe.frame) - 6,
-                          top: yOffset + 16,
+                          top: yOffset + 28,
                         }}
                         onMouseDown={(e) => handleKeyframeMouseDown(keyframe.id, e)}
                         onClick={(e) => {
@@ -1138,8 +1356,8 @@ export default function TimelineEditor({
                           e.preventDefault();
                           handleDeleteKeyframe(keyframe.id);
                         }}
-                        title={`${keyframe.property}: ${keyframe.value} @ ${formatTime(keyframe.frame)}`}
-                        data-testid={`keyframe-${keyframe.id}`}
+                        title={`${keyframe.property}: ${keyframe.value} @ ${formatDuration(keyframe.frame / (timeline?.fps || 30))}`}
+                        data-testid={`keyframe-audio-${keyframe.id}`}
                       />
                     ))}
                   </div>
