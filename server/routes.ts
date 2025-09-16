@@ -1,11 +1,20 @@
-import type { Express } from "express";
+import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema } from "@shared/schema";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import bcrypt from "bcrypt";
+
+// Extend Express Session interface to include user data
+declare module 'express-session' {
+  interface SessionData {
+    userId: string;
+    username: string;
+  }
+}
 
 // Configure multer for file uploads
 const upload = multer({
@@ -22,15 +31,119 @@ const upload = multer({
   }
 });
 
-// Mock current user for demo purposes
-const CURRENT_USER_ID = "default-user";
+// Authentication middleware
+function requireAuth(req: Request, res: Response, next: NextFunction) {
+  if (!req.session.userId) {
+    return res.status(401).json({ message: "Authentication required" });
+  }
+  next();
+}
+
+// Helper function to get current user ID
+function getCurrentUserId(req: Request): string | null {
+  return req.session.userId || null;
+}
 
 export async function registerRoutes(app: Express): Promise<Server> {
   
-  // Get all projects for current user
-  app.get("/api/projects", async (req, res) => {
+  // Authentication routes
+  app.post("/api/auth/register", async (req, res) => {
     try {
-      const projects = await storage.getProjectsByUserId(CURRENT_USER_ID);
+      const { username, password } = insertUserSchema.parse(req.body);
+      
+      // Check if user already exists
+      const existingUser = await storage.getUserByUsername(username);
+      if (existingUser) {
+        return res.status(400).json({ message: "Username already exists" });
+      }
+      
+      // Hash password
+      const hashedPassword = await bcrypt.hash(password, 10);
+      
+      // Create user
+      const user = await storage.createUser({
+        username,
+        password: hashedPassword
+      });
+      
+      // Set session
+      req.session.userId = user.id;
+      req.session.username = user.username;
+      
+      res.status(201).json({
+        id: user.id,
+        username: user.username
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to register user" });
+    }
+  });
+
+  app.post("/api/auth/login", async (req, res) => {
+    try {
+      const { username, password } = insertUserSchema.parse(req.body);
+      
+      // Find user
+      const user = await storage.getUserByUsername(username);
+      if (!user) {
+        return res.status(401).json({ message: "Invalid credentials" });
+      }
+      
+      // Verify password
+      const isValidPassword = await bcrypt.compare(password, user.password);
+      if (!isValidPassword) {
+        return res.status(401).json({ message: "Invalid credentials" });
+      }
+      
+      // Set session
+      req.session.userId = user.id;
+      req.session.username = user.username;
+      
+      res.json({
+        id: user.id,
+        username: user.username
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to login" });
+    }
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    req.session.destroy((err) => {
+      if (err) {
+        return res.status(500).json({ message: "Failed to logout" });
+      }
+      res.json({ message: "Logged out successfully" });
+    });
+  });
+
+  app.get("/api/auth/me", requireAuth, async (req, res) => {
+    try {
+      const user = await storage.getUser(req.session.userId!);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json({
+        id: user.id,
+        username: user.username
+      });
+    } catch (error) {
+      res.status(500).json({ message: "Failed to get user info" });
+    }
+  });
+  
+  // Get all projects for current user
+  app.get("/api/projects", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const projects = await storage.getProjectsByUserId(userId);
       res.json(projects);
     } catch (error) {
       res.status(500).json({ message: "Failed to fetch projects" });
@@ -38,12 +151,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get single project
-  app.get("/api/projects/:id", async (req, res) => {
+  app.get("/api/projects/:id", requireAuth, async (req, res) => {
     try {
       const project = await storage.getProject(req.params.id);
       if (!project) {
         return res.status(404).json({ message: "Project not found" });
       }
+      
+      // Ensure user owns this project
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
       res.json(project);
     } catch (error) {
       res.status(500).json({ message: "Failed to fetch project" });
@@ -51,7 +171,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create new project with file upload
-  app.post("/api/projects", upload.single('file'), async (req, res) => {
+  app.post("/api/projects", requireAuth, upload.single('file'), async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
@@ -62,11 +182,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Project name is required" });
       }
 
+      const userId = getCurrentUserId(req)!;
       const projectData = {
         name,
         fileName: req.file.originalname,
         fileSize: req.file.size,
-        userId: CURRENT_USER_ID
+        userId
       };
 
       const project = await storage.createProject(projectData);
@@ -81,16 +202,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Update project
-  app.put("/api/projects/:id", async (req, res) => {
+  app.put("/api/projects/:id", requireAuth, async (req, res) => {
     try {
       const updates = updateProjectSchema.parse(req.body);
-      const project = await storage.updateProject(req.params.id, updates);
       
+      // First check if project exists and user owns it
+      const project = await storage.getProject(req.params.id);
       if (!project) {
         return res.status(404).json({ message: "Project not found" });
       }
       
-      res.json(project);
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedProject = await storage.updateProject(req.params.id, updates);
+      res.json(updatedProject);
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid data", errors: error.errors });
@@ -100,12 +228,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Delete project
-  app.delete("/api/projects/:id", async (req, res) => {
+  app.delete("/api/projects/:id", requireAuth, async (req, res) => {
     try {
-      const deleted = await storage.deleteProject(req.params.id);
-      if (!deleted) {
+      // First check if project exists and user owns it
+      const project = await storage.getProject(req.params.id);
+      if (!project) {
         return res.status(404).json({ message: "Project not found" });
       }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const deleted = await storage.deleteProject(req.params.id);
       res.status(204).send();
     } catch (error) {
       res.status(500).json({ message: "Failed to delete project" });
@@ -113,9 +249,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get API configuration
-  app.get("/api/config", async (req, res) => {
+  app.get("/api/config", requireAuth, async (req, res) => {
     try {
-      const config = await storage.getApiConfig(CURRENT_USER_ID);
+      const userId = getCurrentUserId(req)!;
+      const config = await storage.getApiConfig(userId);
       if (!config) {
         return res.status(404).json({ message: "No API configuration found" });
       }
@@ -128,12 +265,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create or update API configuration
-  app.post("/api/config", async (req, res) => {
+  app.post("/api/config", requireAuth, async (req, res) => {
     try {
       const configData = insertApiConfigSchema.parse(req.body);
+      const userId = getCurrentUserId(req)!;
       const config = await storage.createOrUpdateApiConfig({
         ...configData,
-        userId: CURRENT_USER_ID
+        userId
       });
       
       // Don't return the API key for security
@@ -148,9 +286,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Test API connection
-  app.post("/api/config/test", async (req, res) => {
+  app.post("/api/config/test", requireAuth, async (req, res) => {
     try {
-      const config = await storage.getApiConfig(CURRENT_USER_ID);
+      const userId = getCurrentUserId(req)!;
+      const config = await storage.getApiConfig(userId);
       if (!config) {
         return res.status(400).json({ message: "No API configuration found" });
       }

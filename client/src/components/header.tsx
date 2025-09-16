@@ -1,16 +1,28 @@
-import { Settings, Play } from "lucide-react";
+import { Settings, Play, LogOut, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "wouter";
+import { useAuth } from "@/contexts/auth-context";
 import { ApiConfigResponse } from "@/lib/types";
 
 export default function Header() {
+  const { user, logout } = useAuth();
   const { data: config } = useQuery<ApiConfigResponse>({
     queryKey: ["/api/config"],
     retry: false,
   });
 
   const isConnected = config?.hasApiKey && config?.endpointUrl;
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch (error) {
+      // Error handled in auth context
+    }
+  };
 
   return (
     <header className="bg-card border-b border-border sticky top-0 z-50">
@@ -44,16 +56,46 @@ export default function Header() {
             </div>
             
             {/* Settings Button */}
-            <Button variant="ghost" size="sm" data-testid="button-settings">
-              <Settings className="h-4 w-4 text-muted-foreground" />
-            </Button>
+            <Link href="/settings">
+              <Button variant="ghost" size="sm" data-testid="button-settings">
+                <Settings className="h-4 w-4 text-muted-foreground" />
+              </Button>
+            </Link>
             
-            {/* User Profile */}
-            <Avatar className="h-8 w-8">
-              <AvatarFallback className="bg-primary text-primary-foreground text-sm font-medium">
-                U
-              </AvatarFallback>
-            </Avatar>
+            {/* User Profile Dropdown */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" className="relative h-8 w-8 rounded-full p-0" data-testid="button-user-menu">
+                  <Avatar className="h-8 w-8">
+                    <AvatarFallback className="bg-primary text-primary-foreground text-sm font-medium">
+                      {user?.username?.charAt(0).toUpperCase() || 'U'}
+                    </AvatarFallback>
+                  </Avatar>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="w-56" align="end" forceMount>
+                <DropdownMenuLabel className="font-normal">
+                  <div className="flex flex-col space-y-1">
+                    <p className="text-sm font-medium leading-none">{user?.username}</p>
+                    <p className="text-xs leading-none text-muted-foreground">
+                      Logged in
+                    </p>
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem asChild>
+                  <Link href="/settings" className="w-full">
+                    <User className="mr-2 h-4 w-4" />
+                    <span>Settings</span>
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={handleLogout} data-testid="button-logout">
+                  <LogOut className="mr-2 h-4 w-4" />
+                  <span>Log out</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
       </div>
