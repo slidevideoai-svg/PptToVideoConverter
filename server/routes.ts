@@ -664,6 +664,299 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Collaboration Management Routes
+  
+  // Get collaborators for a project
+  app.get("/api/projects/:id/collaborators", requireAuth, async (req, res) => {
+    try {
+      const project = await storage.getProject(req.params.id);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      // Check if user is owner or collaborator
+      const isOwner = project.userId === userId;
+      const userCollaboration = await storage.getCollaborationsByProjectId(req.params.id);
+      const isCollaborator = userCollaboration.some(c => c.userId === userId);
+      
+      if (!isOwner && !isCollaborator) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const collaborators = await storage.getCollaborationsByProjectId(req.params.id);
+      
+      // Include project owner in the response
+      const owner = await storage.getUser(project.userId!);
+      const result = [
+        {
+          id: `owner-${project.userId}`,
+          projectId: req.params.id,
+          userId: project.userId,
+          username: owner?.username || "Unknown",
+          role: "owner",
+          permissions: ["read", "write", "admin"],
+          lastActivity: project.updatedAt,
+          createdAt: project.createdAt
+        },
+        ...collaborators.map(async (collab) => {
+          const user = await storage.getUser(collab.userId!);
+          return {
+            ...collab,
+            username: user?.username || "Unknown"
+          };
+        })
+      ];
+      
+      res.json(await Promise.all(result));
+    } catch (error) {
+      console.error("Error fetching collaborators:", error);
+      res.status(500).json({ message: "Failed to fetch collaborators" });
+    }
+  });
+  
+  // Add collaborator to project
+  app.post("/api/projects/:id/collaborators", requireAuth, async (req, res) => {
+    try {
+      const { username, role = "editor", permissions = ["read", "write"] } = req.body;
+      
+      if (!username) {
+        return res.status(400).json({ message: "Username is required" });
+      }
+      
+      const project = await storage.getProject(req.params.id);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const userId = getCurrentUserId(req)!;
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Only project owner can add collaborators" });
+      }
+      
+      // Find user by username
+      const userToAdd = await storage.getUserByUsername(username);
+      if (!userToAdd) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      // Check if user is already a collaborator
+      const existingCollaborations = await storage.getCollaborationsByProjectId(req.params.id);
+      const isAlreadyCollaborator = existingCollaborations.some(c => c.userId === userToAdd.id);
+      
+      if (isAlreadyCollaborator) {
+        return res.status(400).json({ message: "User is already a collaborator" });
+      }
+      
+      // Prevent adding project owner as collaborator
+      if (userToAdd.id === project.userId) {
+        return res.status(400).json({ message: "Cannot add project owner as collaborator" });
+      }
+      
+      // Create collaboration
+      const collaboration = await storage.createCollaboration({
+        projectId: req.params.id,
+        userId: userToAdd.id,
+        role,
+        permissions
+      });
+      
+      // Create notification for the added user
+      await storage.createNotification({
+        userId: userToAdd.id,
+        projectId: req.params.id,
+        type: "collaboration_invite",
+        title: "Collaboration Invitation",
+        message: `You've been invited to collaborate on project "${project.name}"`,
+        data: { 
+          projectId: req.params.id, 
+          projectName: project.name,
+          invitedBy: userId,
+          role 
+        }
+      });
+      
+      res.status(201).json({
+        ...collaboration,
+        username: userToAdd.username
+      });
+    } catch (error) {
+      console.error("Error adding collaborator:", error);
+      res.status(500).json({ message: "Failed to add collaborator" });
+    }
+  });
+  
+  // Update collaborator permissions
+  app.put("/api/projects/:id/collaborators/:userId", requireAuth, async (req, res) => {
+    try {
+      const { role, permissions } = req.body;
+      
+      const project = await storage.getProject(req.params.id);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const currentUserId = getCurrentUserId(req)!;
+      if (project.userId !== currentUserId) {
+        return res.status(403).json({ message: "Only project owner can update collaborator permissions" });
+      }
+      
+      // Find the collaboration
+      const collaborations = await storage.getCollaborationsByProjectId(req.params.id);
+      const collaboration = collaborations.find(c => c.userId === req.params.userId);
+      
+      if (!collaboration) {
+        return res.status(404).json({ message: "Collaboration not found" });
+      }
+      
+      // Update collaboration
+      const updatedCollaboration = await storage.updateCollaboration(collaboration.id, {
+        role,
+        permissions
+      });
+      
+      if (!updatedCollaboration) {
+        return res.status(404).json({ message: "Failed to update collaboration" });
+      }
+      
+      const user = await storage.getUser(req.params.userId);
+      res.json({
+        ...updatedCollaboration,
+        username: user?.username || "Unknown"
+      });
+    } catch (error) {
+      console.error("Error updating collaborator:", error);
+      res.status(500).json({ message: "Failed to update collaborator" });
+    }
+  });
+  
+  // Remove collaborator from project
+  app.delete("/api/projects/:id/collaborators/:userId", requireAuth, async (req, res) => {
+    try {
+      const project = await storage.getProject(req.params.id);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      
+      const currentUserId = getCurrentUserId(req)!;
+      const targetUserId = req.params.userId;
+      
+      // Allow project owner to remove anyone, or users to remove themselves
+      if (project.userId !== currentUserId && currentUserId !== targetUserId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      // Find the collaboration
+      const collaborations = await storage.getCollaborationsByProjectId(req.params.id);
+      const collaboration = collaborations.find(c => c.userId === targetUserId);
+      
+      if (!collaboration) {
+        return res.status(404).json({ message: "Collaboration not found" });
+      }
+      
+      // Delete collaboration
+      const deleted = await storage.deleteCollaboration(collaboration.id);
+      if (!deleted) {
+        return res.status(500).json({ message: "Failed to remove collaborator" });
+      }
+      
+      // Create notification
+      await storage.createNotification({
+        userId: targetUserId,
+        projectId: req.params.id,
+        type: "collaboration_removed",
+        title: "Collaboration Removed",
+        message: `You've been removed from project "${project.name}"`,
+        data: { 
+          projectId: req.params.id, 
+          projectName: project.name,
+          removedBy: currentUserId
+        }
+      });
+      
+      res.status(204).send();
+    } catch (error) {
+      console.error("Error removing collaborator:", error);
+      res.status(500).json({ message: "Failed to remove collaborator" });
+    }
+  });
+  
+  // Get user's collaborations
+  app.get("/api/collaborations/my", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const collaborations = await storage.getCollaborationsByUserId(userId);
+      
+      const result = await Promise.all(
+        collaborations.map(async (collaboration) => {
+          const project = await storage.getProject(collaboration.projectId!);
+          const owner = project ? await storage.getUser(project.userId!) : null;
+          
+          return {
+            ...collaboration,
+            project: project ? {
+              id: project.id,
+              name: project.name,
+              status: project.status,
+              slideCount: project.slideCount,
+              thumbnailUrl: project.thumbnailUrl,
+              updatedAt: project.updatedAt
+            } : null,
+            owner: owner ? {
+              id: owner.id,
+              username: owner.username
+            } : null
+          };
+        })
+      );
+      
+      res.json(result);
+    } catch (error) {
+      console.error("Error fetching user collaborations:", error);
+      res.status(500).json({ message: "Failed to fetch collaborations" });
+    }
+  });
+  
+  // Get user's notifications
+  app.get("/api/notifications", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const notifications = await storage.getNotificationsByUserId(userId);
+      res.json(notifications);
+    } catch (error) {
+      console.error("Error fetching notifications:", error);
+      res.status(500).json({ message: "Failed to fetch notifications" });
+    }
+  });
+  
+  // Mark notification as read
+  app.put("/api/notifications/:id/read", requireAuth, async (req, res) => {
+    try {
+      const success = await storage.markNotificationAsRead(req.params.id);
+      if (!success) {
+        return res.status(404).json({ message: "Notification not found" });
+      }
+      res.json({ message: "Notification marked as read" });
+    } catch (error) {
+      console.error("Error marking notification as read:", error);
+      res.status(500).json({ message: "Failed to mark notification as read" });
+    }
+  });
+  
+  // Delete notification
+  app.delete("/api/notifications/:id", requireAuth, async (req, res) => {
+    try {
+      const success = await storage.deleteNotification(req.params.id);
+      if (!success) {
+        return res.status(404).json({ message: "Notification not found" });
+      }
+      res.status(204).send();
+    } catch (error) {
+      console.error("Error deleting notification:", error);
+      res.status(500).json({ message: "Failed to delete notification" });
+    }
+  });
+
   const httpServer = createServer(app);
   return httpServer;
 }

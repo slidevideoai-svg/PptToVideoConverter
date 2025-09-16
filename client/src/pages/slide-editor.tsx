@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRoute } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,11 @@ import { useToast } from "@/hooks/use-toast";
 import { Link } from "wouter";
 import SlideCanvas, { type FabricObjectWithId } from "@/components/slide-canvas";
 import type { Project, Slide, SlideElement } from "@/lib/types";
+import { useCollaboration } from "@/contexts/collaboration-context";
+import { UserPresence } from "@/components/collaboration/user-presence";
+import { CursorTracker } from "@/components/collaboration/cursor-tracker";
+import { ChangeIndicator } from "@/components/collaboration/change-indicator";
+import { ConflictResolver } from "@/components/collaboration/conflict-resolver";
 
 export default function SlideEditor() {
   const [match, params] = useRoute<{ projectId: string }>("/projects/:projectId/editor");
@@ -39,12 +44,33 @@ export default function SlideEditor() {
   const [selectedElement, setSelectedElement] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [zoom, setZoom] = useState(100);
+  const [showCollaborationPanel, setShowCollaborationPanel] = useState(false);
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+  
+  // Collaboration functionality
+  const { 
+    joinProject, 
+    leaveProject, 
+    isConnected, 
+    collaborators,
+    sendSlideUpdate,
+    sendElementUpdate,
+    sendElementAdd,
+    sendElementDelete,
+    sendSelectionChange,
+    onSlideUpdate,
+    onElementUpdate,
+    onElementAdd,
+    onElementDelete
+  } = useCollaboration();
 
   if (!match || !params?.projectId) {
     return <div>Project not found</div>;
   }
+  
+  const projectId = params.projectId;
 
   // Fetch project data
   const { data: project, isLoading: projectLoading } = useQuery<Project>({
@@ -84,6 +110,68 @@ export default function SlideEditor() {
       setSelectedSlide(slides[0].id);
     }
   }, [slides, selectedSlide]);
+  
+  // Join collaboration room when component mounts
+  useEffect(() => {
+    if (projectId) {
+      joinProject(projectId).catch(error => {
+        console.error('Failed to join collaboration:', error);
+        toast({
+          title: "Collaboration Error",
+          description: "Could not connect to real-time collaboration",
+          variant: "destructive"
+        });
+      });
+    }
+    
+    return () => {
+      leaveProject();
+    };
+  }, [projectId, joinProject, leaveProject, toast]);
+  
+  // Listen for real-time collaboration events
+  useEffect(() => {
+    const unsubscribeSlideUpdate = onSlideUpdate((change) => {
+      // Invalidate slide data to refetch
+      queryClient.invalidateQueries({ 
+        queryKey: ["/api/projects", projectId, "slides"] 
+      });
+    });
+    
+    const unsubscribeElementUpdate = onElementUpdate((change) => {
+      // Invalidate element data to refetch
+      if (selectedSlide) {
+        queryClient.invalidateQueries({ 
+          queryKey: ["/api/slides", selectedSlide, "elements"] 
+        });
+      }
+    });
+    
+    const unsubscribeElementAdd = onElementAdd((data) => {
+      // Invalidate element data to refetch
+      if (selectedSlide) {
+        queryClient.invalidateQueries({ 
+          queryKey: ["/api/slides", selectedSlide, "elements"] 
+        });
+      }
+    });
+    
+    const unsubscribeElementDelete = onElementDelete((data) => {
+      // Invalidate element data to refetch
+      if (selectedSlide) {
+        queryClient.invalidateQueries({ 
+          queryKey: ["/api/slides", selectedSlide, "elements"] 
+        });
+      }
+    });
+    
+    return () => {
+      unsubscribeSlideUpdate();
+      unsubscribeElementUpdate();
+      unsubscribeElementAdd();
+      unsubscribeElementDelete();
+    };
+  }, [onSlideUpdate, onElementUpdate, onElementAdd, onElementDelete, queryClient, projectId, selectedSlide, toast]);
 
   // Create new slide mutation
   const createSlideMutation = useMutation({
@@ -133,6 +221,28 @@ export default function SlideEditor() {
     }
     deleteSlideMutation.mutate(slideId);
   };
+  
+  // Collaboration event handlers
+  const handleSlideUpdate = (slideId: string, updates: any) => {
+    sendSlideUpdate(slideId, updates);
+  };
+  
+  const handleElementUpdate = (elementId: string, updates: any) => {
+    sendElementUpdate(elementId, updates);
+  };
+  
+  const handleElementAdd = (slideId: string, element: any) => {
+    sendElementAdd(slideId, element);
+  };
+  
+  const handleElementDelete = (elementId: string) => {
+    sendElementDelete(elementId);
+  };
+  
+  const handleElementSelect = (elementId: string | null) => {
+    setSelectedElement(elementId);
+    sendSelectionChange(elementId);
+  };
 
   if (projectLoading || slidesLoading) {
     return (
@@ -157,6 +267,21 @@ export default function SlideEditor() {
     );
   }
 
+  // Helper function to generate consistent colors for users
+  const getUserColor = (userId: string): string => {
+    const colors = [
+      '#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6',
+      '#06b6d4', '#84cc16', '#f97316', '#ec4899', '#6366f1',
+    ];
+    
+    let hash = 0;
+    for (let i = 0; i < userId.length; i++) {
+      hash = userId.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    
+    return colors[Math.abs(hash) % colors.length];
+  };
+
   return (
     <div className="h-screen flex flex-col bg-background">
       {/* Header */}
@@ -177,6 +302,9 @@ export default function SlideEditor() {
         </div>
         
         <div className="flex items-center gap-2">
+          {/* Collaboration status */}
+          <UserPresence className="mr-4" maxVisibleUsers={3} />
+          
           <Button 
             variant="ghost" 
             size="sm"
@@ -186,6 +314,17 @@ export default function SlideEditor() {
             {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             {isPlaying ? "Pause" : "Preview"}
           </Button>
+          
+          <Button 
+            variant="outline" 
+            size="sm"
+            onClick={() => setShowCollaborationPanel(!showCollaborationPanel)}
+            data-testid="button-collaboration-panel"
+          >
+            <Users className="h-4 w-4 mr-2" />
+            {collaborators.filter(u => u.isOnline).length}
+          </Button>
+          
           <Button variant="outline" size="sm" data-testid="button-save-project">
             <Save className="h-4 w-4 mr-2" />
             Save
@@ -194,7 +333,9 @@ export default function SlideEditor() {
       </div>
 
       {/* Main Editor */}
-      <div className="flex-1 flex">
+      <div className="flex-1 flex relative">
+        {/* Conflict Resolution */}
+        <ConflictResolver />
         {/* Left Panel - Slides Timeline */}
         <div className="w-64 border-r bg-card">
           <div className="p-4">
@@ -222,7 +363,9 @@ export default function SlideEditor() {
                     onClick={() => setSelectedSlide(slide.id)}
                     data-testid={`slide-thumbnail-${slide.id}`}
                   >
-                    <CardContent className="p-3">
+                    <CardContent className="p-3 relative">
+                      <ChangeIndicator slideId={slide.id} className="absolute top-1 right-1" />
+                      
                       <div className="aspect-video bg-muted rounded mb-2 flex items-center justify-center">
                         <span className="text-sm text-muted-foreground">
                           {index + 1}
@@ -314,25 +457,59 @@ export default function SlideEditor() {
           </div>
 
           {/* Canvas Area */}
-          <div className="flex-1 p-4">
+          <div className="flex-1 p-4 relative" ref={canvasContainerRef}>
+            {/* Collaboration status indicator */}
+            <div className="absolute top-6 right-6 z-30">
+              <Badge variant={isConnected ? "default" : "secondary"} className="text-xs">
+                {isConnected ? "Live" : "Offline"}
+              </Badge>
+            </div>
+            
+            {/* Collaboration panel toggle */}
+            {showCollaborationPanel && (
+              <div className="absolute top-6 left-6 z-30">
+                <div className="flex gap-4">
+                  <Card className="w-64">
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm">Active Users</CardTitle>
+                    </CardHeader>
+                    <CardContent className="pt-0">
+                      <div className="space-y-2">
+                        {collaborators.filter(u => u.isOnline).map(user => (
+                          <div key={user.userId} className="flex items-center gap-2 text-sm">
+                            <div 
+                              className="w-3 h-3 rounded-full"
+                              style={{backgroundColor: getUserColor(user.userId)}}
+                            />
+                            <span>{user.username}</span>
+                            <Badge variant="outline" className="text-xs">
+                              {user.cursor ? 'Editing' : 'Viewing'}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            )}
+            
+            {/* Cursor Tracker */}
+            <CursorTracker containerRef={canvasContainerRef} />
+            
             <SlideCanvas
               slideId={selectedSlide}
               elements={elements || []}
               zoom={zoom}
               onElementSelect={(element) => {
-                setSelectedElement((element as FabricObjectWithId)?.id || null);
+                handleElementSelect((element as FabricObjectWithId)?.id || null);
               }}
-              onElementUpdate={(elementId, updates) => {
-                // TODO: Implement element update API call
-                console.log('Update element:', elementId, updates);
-              }}
-              onElementDelete={(elementId) => {
-                // TODO: Implement element delete API call
-                console.log('Delete element:', elementId);
-              }}
+              onElementUpdate={handleElementUpdate}
+              onElementDelete={handleElementDelete}
               onElementAdd={(elementData) => {
-                // TODO: Implement element add API call
-                console.log('Add element:', elementData);
+                if (selectedSlide) {
+                  handleElementAdd(selectedSlide, elementData);
+                }
               }}
             />
           </div>
