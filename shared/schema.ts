@@ -1450,3 +1450,805 @@ export type UpdateRenderPreset = z.infer<typeof updateRenderPresetSchema>;
 export type RenderCache = typeof renderCache.$inferSelect;
 export type InsertRenderCache = z.infer<typeof insertRenderCacheSchema>;
 export type UpdateRenderCache = z.infer<typeof updateRenderCacheSchema>;
+
+// ========= CAPTIONS/SUBTITLES SYSTEM SCHEMA =========
+
+// Captions table for subtitle files
+export const captions = pgTable("captions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  projectId: varchar("project_id").references(() => projects.id),
+  timelineId: varchar("timeline_id").references(() => timelines.id),
+  ttsJobId: varchar("tts_job_id").references(() => ttsJobs.id), // source TTS job
+  sceneId: varchar("scene_id").references(() => scenes.id),
+  
+  // Caption metadata
+  name: text("name").notNull().default("Generated Captions"),
+  description: text("description"),
+  language: text("language").notNull().default("en"),
+  languageCode: text("language_code").default("en-US"), // BCP 47 code
+  
+  // Source information
+  sourceText: text("source_text").notNull(), // original text content
+  sourceType: text("source_type").notNull().default("tts"), // tts, manual, upload
+  ttsVoiceId: text("tts_voice_id").references(() => ttsVoices.voiceId),
+  
+  // Caption file details
+  format: text("format").notNull().default("srt"), // srt, vtt, ass, sbv
+  filePath: text("file_path"), // path to generated caption file
+  fileSize: integer("file_size"), // file size in bytes
+  
+  // Timing information
+  totalDuration: real("total_duration").notNull(), // total duration in seconds
+  totalSegments: integer("total_segments").notNull(), // number of subtitle segments
+  startTime: real("start_time").default(0.0), // start time in timeline (seconds)
+  endTime: real("end_time"), // end time in timeline (seconds)
+  
+  // Processing status
+  status: text("status").notNull().default("pending"), // pending, processing, completed, failed
+  progress: integer("progress").default(0), // 0-100%
+  errorMessage: text("error_message"),
+  
+  // Generation settings
+  maxCharsPerLine: integer("max_chars_per_line").default(32),
+  maxLinesPerSegment: integer("max_lines_per_segment").default(2),
+  minSegmentDuration: real("min_segment_duration").default(1.0), // minimum duration per segment
+  maxSegmentDuration: real("max_segment_duration").default(6.0), // maximum duration per segment
+  segmentGap: real("segment_gap").default(0.1), // gap between segments in seconds
+  
+  // Styling and appearance
+  fontFamily: text("font_family").default("Arial"),
+  fontSize: integer("font_size").default(16),
+  fontColor: text("font_color").default("#FFFFFF"),
+  backgroundColor: text("background_color").default("#000000"),
+  backgroundOpacity: real("background_opacity").default(0.8),
+  position: text("position").default("bottom"), // bottom, top, center
+  alignment: text("alignment").default("center"), // left, center, right
+  
+  // Quality metrics
+  wordsPerMinute: real("words_per_minute"), // calculated WPM for readability
+  readingSpeed: text("reading_speed").default("normal"), // slow, normal, fast
+  qualityScore: real("quality_score"), // 0-100 quality assessment
+  
+  // Collaboration and versioning
+  version: integer("version").default(1),
+  isDefault: boolean("is_default").default(true),
+  createdById: varchar("created_by_id").references(() => users.id),
+  lastModifiedById: varchar("last_modified_by_id").references(() => users.id),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Caption segments for individual subtitle entries
+export const captionSegments = pgTable("caption_segments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  captionId: varchar("caption_id").references(() => captions.id),
+  
+  // Segment identification
+  sequenceNumber: integer("sequence_number").notNull(), // SRT sequence number
+  segmentIndex: integer("segment_index").notNull(), // 0-based index
+  
+  // Timing (in seconds, high precision)
+  startTime: real("start_time").notNull(),
+  endTime: real("end_time").notNull(),
+  duration: real("duration").notNull(),
+  
+  // Text content
+  text: text("text").notNull(), // subtitle text content
+  originalText: text("original_text"), // original text before processing
+  lineCount: integer("line_count").default(1),
+  characterCount: integer("character_count").notNull(),
+  wordCount: integer("word_count").notNull(),
+  
+  // Positioning and styling
+  position: json("position").$type<{
+    x: number; // horizontal position (0-100%)
+    y: number; // vertical position (0-100%)
+    width?: number; // width percentage
+    height?: number; // height percentage
+  }>(),
+  
+  // Style overrides (if different from caption defaults)
+  styleOverrides: json("style_overrides").$type<{
+    fontFamily?: string;
+    fontSize?: number;
+    fontColor?: string;
+    backgroundColor?: string;
+    backgroundOpacity?: number;
+    fontWeight?: string;
+    fontStyle?: string;
+    textDecoration?: string;
+    alignment?: string;
+  }>(),
+  
+  // Metadata and flags
+  isVisible: boolean("is_visible").default(true),
+  isLocked: boolean("is_locked").default(false),
+  confidence: real("confidence"), // AI confidence score if generated
+  needsReview: boolean("needs_review").default(false),
+  
+  // Source tracking
+  sourceWordStart: integer("source_word_start"), // starting word index in source text
+  sourceWordEnd: integer("source_word_end"), // ending word index in source text
+  sourceCharStart: integer("source_char_start"), // starting character index
+  sourceCharEnd: integer("source_char_end"), // ending character index
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Caption processing jobs for async generation
+export const captionJobs = pgTable("caption_jobs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  projectId: varchar("project_id").references(() => projects.id),
+  ttsJobId: varchar("tts_job_id").references(() => ttsJobs.id),
+  
+  // Job configuration
+  sourceType: text("source_type").notNull(), // tts_job, audio_file, text_file
+  sourceContent: text("source_content").notNull(), // text content to process
+  targetFormat: text("target_format").notNull().default("srt"),
+  language: text("language").notNull().default("en"),
+  
+  // Generation settings
+  settings: json("settings").$type<{
+    maxCharsPerLine: number;
+    maxLinesPerSegment: number;
+    minSegmentDuration: number;
+    maxSegmentDuration: number;
+    segmentGap: number;
+    wordsPerMinute: number;
+    autoSync: boolean;
+    splitOnPunctuation: boolean;
+    preserveParagraphs: boolean;
+  }>(),
+  
+  // Processing status
+  status: text("status").notNull().default("pending"), // pending, processing, completed, failed
+  progress: integer("progress").default(0),
+  errorMessage: text("error_message"),
+  
+  // Results
+  outputCaptionId: varchar("output_caption_id").references(() => captions.id),
+  processingTime: integer("processing_time"), // milliseconds
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+});
+
+// Caption schemas for validation and types
+export const insertCaptionSchema = createInsertSchema(captions).pick({
+  name: true,
+  description: true,
+  language: true,
+  languageCode: true,
+  sourceText: true,
+  sourceType: true,
+  ttsVoiceId: true,
+  format: true,
+  totalDuration: true,
+  totalSegments: true,
+  startTime: true,
+  endTime: true,
+  maxCharsPerLine: true,
+  maxLinesPerSegment: true,
+  minSegmentDuration: true,
+  maxSegmentDuration: true,
+  segmentGap: true,
+  fontFamily: true,
+  fontSize: true,
+  fontColor: true,
+  backgroundColor: true,
+  backgroundOpacity: true,
+  position: true,
+  alignment: true,
+  readingSpeed: true,
+  version: true,
+  isDefault: true,
+});
+
+export const updateCaptionSchema = createInsertSchema(captions).pick({
+  name: true,
+  description: true,
+  language: true,
+  languageCode: true,
+  sourceText: true,
+  format: true,
+  filePath: true,
+  fileSize: true,
+  totalDuration: true,
+  totalSegments: true,
+  startTime: true,
+  endTime: true,
+  status: true,
+  progress: true,
+  errorMessage: true,
+  maxCharsPerLine: true,
+  maxLinesPerSegment: true,
+  minSegmentDuration: true,
+  maxSegmentDuration: true,
+  segmentGap: true,
+  fontFamily: true,
+  fontSize: true,
+  fontColor: true,
+  backgroundColor: true,
+  backgroundOpacity: true,
+  position: true,
+  alignment: true,
+  wordsPerMinute: true,
+  readingSpeed: true,
+  qualityScore: true,
+  version: true,
+  isDefault: true,
+  lastModifiedById: true,
+}).partial();
+
+export const insertCaptionSegmentSchema = createInsertSchema(captionSegments).pick({
+  sequenceNumber: true,
+  segmentIndex: true,
+  startTime: true,
+  endTime: true,
+  duration: true,
+  text: true,
+  originalText: true,
+  lineCount: true,
+  characterCount: true,
+  wordCount: true,
+  position: true,
+  styleOverrides: true,
+  isVisible: true,
+  isLocked: true,
+  confidence: true,
+  needsReview: true,
+  sourceWordStart: true,
+  sourceWordEnd: true,
+  sourceCharStart: true,
+  sourceCharEnd: true,
+});
+
+export const updateCaptionSegmentSchema = createInsertSchema(captionSegments).pick({
+  sequenceNumber: true,
+  segmentIndex: true,
+  startTime: true,
+  endTime: true,
+  duration: true,
+  text: true,
+  originalText: true,
+  lineCount: true,
+  characterCount: true,
+  wordCount: true,
+  position: true,
+  styleOverrides: true,
+  isVisible: true,
+  isLocked: true,
+  confidence: true,
+  needsReview: true,
+  sourceWordStart: true,
+  sourceWordEnd: true,
+  sourceCharStart: true,
+  sourceCharEnd: true,
+}).partial();
+
+export const insertCaptionJobSchema = createInsertSchema(captionJobs).pick({
+  sourceType: true,
+  sourceContent: true,
+  targetFormat: true,
+  language: true,
+  settings: true,
+});
+
+export const updateCaptionJobSchema = createInsertSchema(captionJobs).pick({
+  status: true,
+  progress: true,
+  errorMessage: true,
+  outputCaptionId: true,
+  processingTime: true,
+}).partial();
+
+// Caption type exports
+export type Caption = typeof captions.$inferSelect;
+export type InsertCaption = z.infer<typeof insertCaptionSchema>;
+export type UpdateCaption = z.infer<typeof updateCaptionSchema>;
+
+export type CaptionSegment = typeof captionSegments.$inferSelect;
+export type InsertCaptionSegment = z.infer<typeof insertCaptionSegmentSchema>;
+export type UpdateCaptionSegment = z.infer<typeof updateCaptionSegmentSchema>;
+
+export type CaptionJob = typeof captionJobs.$inferSelect;
+export type InsertCaptionJob = z.infer<typeof insertCaptionJobSchema>;
+export type UpdateCaptionJob = z.infer<typeof updateCaptionJobSchema>;
+
+// ========= ASSET LIBRARIES SYSTEM SCHEMA =========
+
+// Asset cache for external API results (Unsplash, Pexels, Freesound)
+export const assetCache = pgTable("asset_cache", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  
+  // External provider information
+  providerId: text("provider_id").notNull(), // unique ID from external provider (Unsplash: photo ID, Pexels: photo/video ID, Freesound: sound ID)
+  providerName: text("provider_name").notNull(), // unsplash, pexels, freesound
+  providerUrl: text("provider_url").notNull(), // original provider URL
+  
+  // Asset metadata
+  assetType: text("asset_type").notNull(), // image, video, audio
+  title: text("title"),
+  description: text("description"),
+  tags: text("tags").array(), // search tags
+  categories: text("categories").array(), // category classifications
+  
+  // Content information
+  format: text("format").notNull(), // jpg, png, mp4, mp3, wav, etc.
+  fileSize: integer("file_size"), // bytes
+  duration: real("duration"), // seconds (for video/audio)
+  
+  // Asset URLs and thumbnails
+  originalUrl: text("original_url").notNull(), // high-res download URL
+  thumbnailUrl: text("thumbnail_url"), // small preview
+  previewUrl: text("preview_url"), // medium preview  
+  largeUrl: text("large_url"), // large preview
+  downloadUrl: text("download_url"), // cached local URL after download
+  
+  // Dimensions (for images/videos)
+  width: integer("width"),
+  height: integer("height"),
+  aspectRatio: real("aspect_ratio"), // calculated width/height
+  orientation: text("orientation"), // landscape, portrait, square
+  
+  // Color information (for images)
+  dominantColors: text("dominant_colors").array(), // hex color codes
+  averageColor: text("average_color"), // dominant color hex
+  colorPalette: json("color_palette").$type<Array<{color: string; percentage: number}>>(),
+  
+  // Audio-specific metadata
+  bpm: integer("bpm"), // beats per minute
+  key: text("key"), // musical key
+  genre: text("genre"),
+  instrument: text("instrument"),
+  mood: text("mood"),
+  
+  // Attribution and licensing
+  creatorName: text("creator_name"),
+  creatorUsername: text("creator_username"),
+  creatorProfileUrl: text("creator_profile_url"),
+  creatorAvatarUrl: text("creator_avatar_url"),
+  licenseType: text("license_type").notNull(), // free, premium, attribution_required
+  licenseUrl: text("license_url"),
+  attributionText: text("attribution_text"), // pre-formatted attribution
+  
+  // Quality and popularity metrics
+  views: integer("views").default(0),
+  downloads: integer("downloads").default(0),
+  likes: integer("likes").default(0),
+  qualityScore: real("quality_score"), // 0-100 quality rating
+  popularityScore: real("popularity_score"), // 0-100 popularity rating
+  
+  // Caching and usage
+  hitCount: integer("hit_count").default(0), // times this asset was accessed
+  lastAccessedAt: timestamp("last_accessed_at").defaultNow(),
+  isDownloaded: boolean("is_downloaded").default(false),
+  localFilePath: text("local_file_path"), // local file path if downloaded
+  localThumbnailPath: text("local_thumbnail_path"),
+  
+  // Search optimization
+  searchText: text("search_text"), // concatenated searchable text
+  searchVector: text("search_vector"), // full-text search vector
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at"), // cache expiration
+});
+
+// Asset favorites - user's favorite assets
+export const assetFavorites = pgTable("asset_favorites", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  assetCacheId: varchar("asset_cache_id").references(() => assetCache.id),
+  
+  // Organization
+  collectionId: varchar("collection_id").references(() => assetCollections.id),
+  tags: text("tags").array(), // user's personal tags
+  notes: text("notes"), // user's personal notes
+  
+  // Usage tracking
+  timesUsed: integer("times_used").default(0),
+  lastUsedAt: timestamp("last_used_at"),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Asset collections - user-organized asset groups
+export const assetCollections = pgTable("asset_collections", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  projectId: varchar("project_id").references(() => projects.id), // optional project binding
+  
+  name: text("name").notNull(),
+  description: text("description"),
+  color: text("color").default("#3B82F6"), // collection color theme
+  thumbnailUrl: text("thumbnail_url"), // collection cover image
+  
+  // Settings
+  isPublic: boolean("is_public").default(false),
+  isDefault: boolean("is_default").default(false),
+  sortOrder: text("sort_order").default("created_desc"), // created_desc, name_asc, etc.
+  
+  // Statistics
+  assetCount: integer("asset_count").default(0),
+  totalSize: integer("total_size").default(0), // total size in bytes
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Asset downloads - tracking asset download history
+export const assetDownloads = pgTable("asset_downloads", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  projectId: varchar("project_id").references(() => projects.id),
+  assetCacheId: varchar("asset_cache_id").references(() => assetCache.id),
+  
+  // Download information
+  downloadType: text("download_type").notNull(), // preview, full, thumbnail
+  requestedFormat: text("requested_format"), // format user requested
+  requestedSize: text("requested_size"), // size/quality requested
+  
+  // Processing status
+  status: text("status").notNull().default("pending"), // pending, processing, completed, failed
+  progress: integer("progress").default(0), // 0-100
+  errorMessage: text("error_message"),
+  
+  // Output information
+  localFilePath: text("local_file_path"),
+  fileSize: integer("file_size"), // downloaded file size
+  processingTime: integer("processing_time"), // download time in ms
+  
+  // Usage context
+  slideId: varchar("slide_id").references(() => slides.id),
+  elementId: varchar("element_id").references(() => slideElements.id),
+  usageContext: text("usage_context"), // background, element, audio_track, etc.
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+});
+
+// Asset search cache - caching search results from external APIs
+export const assetSearchCache = pgTable("asset_search_cache", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  
+  // Search parameters (forms cache key)
+  searchHash: text("search_hash").notNull().unique(), // hash of all search params
+  query: text("query").notNull(), // search query
+  provider: text("provider").notNull(), // unsplash, pexels, freesound, all
+  assetType: text("asset_type"), // image, video, audio
+  
+  // Search filters
+  filters: json("filters").$type<{
+    category?: string;
+    orientation?: string; // landscape, portrait, square
+    size?: string; // small, medium, large
+    color?: string; // hex color or color name
+    duration?: { min: number; max: number }; // for audio/video
+    format?: string[];
+    quality?: string;
+    license?: string;
+    bpm?: { min: number; max: number }; // for audio
+    genre?: string; // for audio
+  }>(),
+  
+  // Pagination
+  page: integer("page").default(1),
+  limit: integer("limit").default(20),
+  
+  // Results metadata
+  totalResults: integer("total_results"),
+  resultsPerPage: integer("results_per_page"),
+  totalPages: integer("total_pages"),
+  
+  // Cached data
+  results: json("results").$type<Array<{
+    assetCacheId: string;
+    relevanceScore: number;
+    position: number;
+  }>>(),
+  
+  // Performance metrics
+  searchTime: integer("search_time"), // API response time in ms
+  processingTime: integer("processing_time"), // total processing time
+  
+  // Cache management
+  hitCount: integer("hit_count").default(0),
+  lastAccessedAt: timestamp("last_accessed_at").defaultNow(),
+  expiresAt: timestamp("expires_at").notNull(), // search cache expiration
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Asset usage tracking - track how assets are used in projects
+export const assetUsage = pgTable("asset_usage", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  projectId: varchar("project_id").references(() => projects.id),
+  assetCacheId: varchar("asset_cache_id").references(() => assetCache.id),
+  
+  // Usage context
+  slideId: varchar("slide_id").references(() => slides.id),
+  elementId: varchar("element_id").references(() => slideElements.id),
+  layerId: varchar("layer_id").references(() => layers.id),
+  audioTrackId: varchar("audio_track_id").references(() => audioTracks.id),
+  
+  // Usage details
+  usageType: text("usage_type").notNull(), // background, element, audio, overlay
+  transformData: json("transform_data").$type<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    rotation: number;
+    scaleX: number;
+    scaleY: number;
+    opacity: number;
+  }>(),
+  
+  // Timeline information
+  startFrame: integer("start_frame"),
+  endFrame: integer("end_frame"),
+  duration: integer("duration"),
+  
+  // Status
+  isActive: boolean("is_active").default(true),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  removedAt: timestamp("removed_at"),
+});
+
+// Asset attribution requirements - tracking attribution compliance
+export const assetAttributions = pgTable("asset_attributions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  projectId: varchar("project_id").references(() => projects.id),
+  assetCacheId: varchar("asset_cache_id").references(() => assetCache.id),
+  
+  // Attribution requirements
+  requiresAttribution: boolean("requires_attribution").notNull().default(true),
+  attributionText: text("attribution_text").notNull(),
+  attributionUrl: text("attribution_url"),
+  
+  // Attribution display settings
+  displayLocation: text("display_location").default("end_credits"), // end_credits, overlay, description
+  displayDuration: integer("display_duration").default(3), // seconds to display
+  displayStyle: json("display_style").$type<{
+    fontSize: number;
+    fontColor: string;
+    backgroundColor: string;
+    opacity: number;
+    position: string; // bottom_left, bottom_right, etc.
+  }>(),
+  
+  // Compliance tracking
+  isCompliant: boolean("is_compliant").default(false),
+  complianceCheckedAt: timestamp("compliance_checked_at"),
+  complianceNotes: text("compliance_notes"),
+  
+  // Export tracking
+  includedInExports: text("included_in_exports").array(), // export IDs where attribution was included
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Asset provider configs - API key management for external providers
+export const assetProviderConfigs = pgTable("asset_provider_configs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id),
+  
+  // Provider information
+  providerName: text("provider_name").notNull(), // unsplash, pexels, freesound
+  apiKey: text("api_key"),
+  apiSecret: text("api_secret"),
+  accessToken: text("access_token"),
+  refreshToken: text("refresh_token"),
+  
+  // Configuration settings
+  isEnabled: boolean("is_enabled").default(true),
+  rateLimit: integer("rate_limit").default(50), // requests per hour
+  currentUsage: integer("current_usage").default(0),
+  usageResetAt: timestamp("usage_reset_at"),
+  
+  // Feature toggles
+  features: json("features").$type<{
+    search: boolean;
+    download: boolean;
+    collections: boolean;
+    trending: boolean;
+    analytics: boolean;
+  }>().default({
+    search: true,
+    download: true,
+    collections: true,
+    trending: true,
+    analytics: false
+  }),
+  
+  // Quality preferences
+  preferences: json("preferences").$type<{
+    defaultQuality: string; // small, medium, large, full
+    downloadFormat: string; // original, webp, jpg
+    thumbnailSize: string; // small, medium, large
+    searchResultsPerPage: number;
+    cacheExpiration: number; // minutes
+  }>(),
+  
+  // Status and metrics
+  lastUsedAt: timestamp("last_used_at"),
+  totalRequests: integer("total_requests").default(0),
+  totalDownloads: integer("total_downloads").default(0),
+  errorCount: integer("error_count").default(0),
+  lastError: text("last_error"),
+  lastErrorAt: timestamp("last_error_at"),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Asset schemas for validation and types
+export const insertAssetCacheSchema = createInsertSchema(assetCache).pick({
+  providerId: true,
+  providerName: true,
+  providerUrl: true,
+  assetType: true,
+  title: true,
+  description: true,
+  tags: true,
+  categories: true,
+  format: true,
+  fileSize: true,
+  duration: true,
+  originalUrl: true,
+  thumbnailUrl: true,
+  previewUrl: true,
+  largeUrl: true,
+  width: true,
+  height: true,
+  aspectRatio: true,
+  orientation: true,
+  dominantColors: true,
+  averageColor: true,
+  colorPalette: true,
+  bpm: true,
+  key: true,
+  genre: true,
+  instrument: true,
+  mood: true,
+  creatorName: true,
+  creatorUsername: true,
+  creatorProfileUrl: true,
+  creatorAvatarUrl: true,
+  licenseType: true,
+  licenseUrl: true,
+  attributionText: true,
+  views: true,
+  downloads: true,
+  likes: true,
+  qualityScore: true,
+  popularityScore: true,
+  searchText: true,
+  searchVector: true,
+  expiresAt: true,
+});
+
+export const updateAssetCacheSchema = createInsertSchema(assetCache).pick({
+  title: true,
+  description: true,
+  tags: true,
+  categories: true,
+  downloadUrl: true,
+  hitCount: true,
+  lastAccessedAt: true,
+  isDownloaded: true,
+  localFilePath: true,
+  localThumbnailPath: true,
+  searchText: true,
+  searchVector: true,
+}).partial();
+
+export const insertAssetFavoriteSchema = createInsertSchema(assetFavorites).pick({
+  collectionId: true,
+  tags: true,
+  notes: true,
+});
+
+export const insertAssetCollectionSchema = createInsertSchema(assetCollections).pick({
+  projectId: true,
+  name: true,
+  description: true,
+  color: true,
+  thumbnailUrl: true,
+  isPublic: true,
+  isDefault: true,
+  sortOrder: true,
+});
+
+export const updateAssetCollectionSchema = createInsertSchema(assetCollections).pick({
+  name: true,
+  description: true,
+  color: true,
+  thumbnailUrl: true,
+  isPublic: true,
+  sortOrder: true,
+  assetCount: true,
+  totalSize: true,
+}).partial();
+
+export const insertAssetDownloadSchema = createInsertSchema(assetDownloads).pick({
+  downloadType: true,
+  requestedFormat: true,
+  requestedSize: true,
+  slideId: true,
+  elementId: true,
+  usageContext: true,
+});
+
+export const updateAssetDownloadSchema = createInsertSchema(assetDownloads).pick({
+  status: true,
+  progress: true,
+  errorMessage: true,
+  localFilePath: true,
+  fileSize: true,
+  processingTime: true,
+}).partial();
+
+export const insertAssetProviderConfigSchema = createInsertSchema(assetProviderConfigs).pick({
+  providerName: true,
+  apiKey: true,
+  apiSecret: true,
+  accessToken: true,
+  refreshToken: true,
+  isEnabled: true,
+  rateLimit: true,
+  features: true,
+  preferences: true,
+});
+
+export const updateAssetProviderConfigSchema = createInsertSchema(assetProviderConfigs).pick({
+  apiKey: true,
+  apiSecret: true,
+  accessToken: true,
+  refreshToken: true,
+  isEnabled: true,
+  rateLimit: true,
+  currentUsage: true,
+  usageResetAt: true,
+  features: true,
+  preferences: true,
+  lastUsedAt: true,
+  totalRequests: true,
+  totalDownloads: true,
+  errorCount: true,
+  lastError: true,
+  lastErrorAt: true,
+}).partial();
+
+// Asset type exports
+export type AssetCache = typeof assetCache.$inferSelect;
+export type InsertAssetCache = z.infer<typeof insertAssetCacheSchema>;
+export type UpdateAssetCache = z.infer<typeof updateAssetCacheSchema>;
+
+export type AssetFavorite = typeof assetFavorites.$inferSelect;
+export type InsertAssetFavorite = z.infer<typeof insertAssetFavoriteSchema>;
+
+export type AssetCollection = typeof assetCollections.$inferSelect;
+export type InsertAssetCollection = z.infer<typeof insertAssetCollectionSchema>;
+export type UpdateAssetCollection = z.infer<typeof updateAssetCollectionSchema>;
+
+export type AssetDownload = typeof assetDownloads.$inferSelect;
+export type InsertAssetDownload = z.infer<typeof insertAssetDownloadSchema>;
+export type UpdateAssetDownload = z.infer<typeof updateAssetDownloadSchema>;
+
+export type AssetSearchCache = typeof assetSearchCache.$inferSelect;
+export type AssetUsage = typeof assetUsage.$inferSelect;
+export type AssetAttribution = typeof assetAttributions.$inferSelect;
+
+export type AssetProviderConfig = typeof assetProviderConfigs.$inferSelect;
+export type InsertAssetProviderConfig = z.infer<typeof insertAssetProviderConfigSchema>;
+export type UpdateAssetProviderConfig = z.infer<typeof updateAssetProviderConfigSchema>;

@@ -1,7 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage, ValidationError } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema, insertTimelineSchema, updateTimelineSchema, insertSceneSchema, updateSceneSchema, insertLayerSchema, updateLayerSchema, insertVisualElementSchema, updateVisualElementSchema, insertAudioTrackSchema, updateAudioTrackSchema, insertKeyframeSchema, updateKeyframeSchema, insertAnimationCurveSchema, updateAnimationCurveSchema, insertTtsJobSchema, insertTtsConfigSchema, updateTtsConfigSchema, insertRenderJobSchema, insertRenderPresetSchema, updateRenderPresetSchema } from "@shared/schema";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema, insertTimelineSchema, updateTimelineSchema, insertSceneSchema, updateSceneSchema, insertLayerSchema, updateLayerSchema, insertVisualElementSchema, updateVisualElementSchema, insertAudioTrackSchema, updateAudioTrackSchema, insertKeyframeSchema, updateKeyframeSchema, insertAnimationCurveSchema, updateAnimationCurveSchema, insertTtsJobSchema, insertTtsConfigSchema, updateTtsConfigSchema, insertRenderJobSchema, insertRenderPresetSchema, updateRenderPresetSchema, insertCaptionSchema, updateCaptionSchema, insertCaptionSegmentSchema, updateCaptionSegmentSchema, insertCaptionJobSchema, updateCaptionJobSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
@@ -12,6 +12,7 @@ import { exportService } from "./export-service";
 import { ttsService } from "./tts-service";
 import elevenLabsService from "./elevenlabs-service";
 import { renderService } from "./render-service";
+import { captionService } from "./caption-service";
 
 // Extend Express Session interface to include user data
 declare module 'express-session' {
@@ -3249,6 +3250,315 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Failed to delete render preset:", error);
       res.status(500).json({ message: "Failed to delete render preset" });
+    }
+  });
+
+  // ========= CAPTION/SUBTITLE API ENDPOINTS =========
+  
+  // Get all captions for a project
+  app.get("/api/projects/:id/captions", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const projectId = req.params.id;
+      
+      // Verify project ownership
+      const project = await storage.getProject(projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const captions = await storage.getCaptionsByProjectId(projectId);
+      res.json(captions);
+    } catch (error) {
+      console.error("Failed to get project captions:", error);
+      res.status(500).json({ message: "Failed to get captions" });
+    }
+  });
+
+  // Generate captions from TTS job
+  app.post("/api/projects/:id/captions/generate", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const projectId = req.params.id;
+      
+      // Verify project ownership
+      const project = await storage.getProject(projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const { ttsJobId, settings } = req.body;
+      
+      if (!ttsJobId) {
+        return res.status(400).json({ message: "TTS job ID is required" });
+      }
+
+      // Get TTS job
+      const ttsJob = await storage.getTtsJob(ttsJobId);
+      if (!ttsJob) {
+        return res.status(404).json({ message: "TTS job not found" });
+      }
+      
+      if (ttsJob.userId !== userId) {
+        return res.status(403).json({ message: "Access denied to TTS job" });
+      }
+
+      if (ttsJob.status !== 'completed') {
+        return res.status(400).json({ message: "TTS job must be completed first" });
+      }
+
+      // Generate captions
+      const caption = await captionService.generateFromTtsJob(ttsJob, userId, settings || {});
+      res.status(201).json(caption);
+
+    } catch (error) {
+      console.error("Failed to generate captions:", error);
+      res.status(500).json({ message: "Failed to generate captions", error: (error as Error).message });
+    }
+  });
+
+  // Generate captions from text
+  app.post("/api/projects/:id/captions/from-text", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const projectId = req.params.id;
+      
+      // Verify project ownership
+      const project = await storage.getProject(projectId);
+      if (!project) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+      if (project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const { text, settings } = req.body;
+      
+      if (!text || typeof text !== 'string' || text.trim().length === 0) {
+        return res.status(400).json({ message: "Text content is required" });
+      }
+
+      // Generate captions from text
+      const caption = await captionService.generateFromText(text, userId, projectId, settings || {});
+      res.status(201).json(caption);
+
+    } catch (error) {
+      console.error("Failed to generate captions from text:", error);
+      res.status(500).json({ message: "Failed to generate captions", error: (error as Error).message });
+    }
+  });
+
+  // Get specific caption with segments
+  app.get("/api/captions/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const captionId = req.params.id;
+      
+      const caption = await storage.getCaption(captionId);
+      if (!caption) {
+        return res.status(404).json({ message: "Caption not found" });
+      }
+
+      // Check ownership through project
+      const project = await storage.getProject(caption.projectId);
+      if (!project || project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Get segments
+      const segments = await storage.getCaptionSegmentsByCaptionId(captionId);
+      
+      res.json({
+        ...caption,
+        segments
+      });
+    } catch (error) {
+      console.error("Failed to get caption:", error);
+      res.status(500).json({ message: "Failed to get caption" });
+    }
+  });
+
+  // Download caption file (SRT)
+  app.get("/api/captions/:id/download", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const captionId = req.params.id;
+      
+      const caption = await storage.getCaption(captionId);
+      if (!caption) {
+        return res.status(404).json({ message: "Caption not found" });
+      }
+
+      // Check ownership through project
+      const project = await storage.getProject(caption.projectId);
+      if (!project || project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Download the file
+      const downloadInfo = await captionService.downloadCaption(captionId);
+      
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadInfo.filename}"`);
+      res.setHeader('Content-Type', 'text/plain');
+      
+      const fileStream = fs.createReadStream(downloadInfo.filePath);
+      fileStream.pipe(res);
+
+    } catch (error) {
+      console.error("Failed to download caption:", error);
+      res.status(500).json({ message: "Failed to download caption", error: (error as Error).message });
+    }
+  });
+
+  // Update caption metadata
+  app.put("/api/captions/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const captionId = req.params.id;
+      
+      const caption = await storage.getCaption(captionId);
+      if (!caption) {
+        return res.status(404).json({ message: "Caption not found" });
+      }
+
+      // Check ownership through project
+      const project = await storage.getProject(caption.projectId);
+      if (!project || project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const updates = updateCaptionSchema.parse(req.body);
+      updates.lastModifiedById = userId;
+      
+      const updatedCaption = await storage.updateCaption(captionId, updates);
+      res.json(updatedCaption);
+
+    } catch (error: any) {
+      console.error("Failed to update caption:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid caption data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update caption" });
+    }
+  });
+
+  // Update caption segments
+  app.put("/api/captions/:id/segments", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const captionId = req.params.id;
+      
+      const caption = await storage.getCaption(captionId);
+      if (!caption) {
+        return res.status(404).json({ message: "Caption not found" });
+      }
+
+      // Check ownership through project
+      const project = await storage.getProject(caption.projectId);
+      if (!project || project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const { segments } = req.body;
+      
+      if (!Array.isArray(segments)) {
+        return res.status(400).json({ message: "Segments must be an array" });
+      }
+
+      // Validate each segment
+      const validatedSegments = segments.map(segment => updateCaptionSegmentSchema.parse(segment));
+      
+      // Update segments and regenerate file
+      await captionService.updateCaptionSegments(captionId, validatedSegments);
+      
+      // Return updated caption with segments
+      const updatedCaption = await storage.getCaption(captionId);
+      const updatedSegments = await storage.getCaptionSegmentsByCaptionId(captionId);
+      
+      res.json({
+        ...updatedCaption,
+        segments: updatedSegments
+      });
+
+    } catch (error: any) {
+      console.error("Failed to update caption segments:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid segment data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update segments" });
+    }
+  });
+
+  // Delete caption
+  app.delete("/api/captions/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const captionId = req.params.id;
+      
+      const caption = await storage.getCaption(captionId);
+      if (!caption) {
+        return res.status(404).json({ message: "Caption not found" });
+      }
+
+      // Check ownership through project
+      const project = await storage.getProject(caption.projectId);
+      if (!project || project.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      await captionService.deleteCaption(captionId);
+      res.json({ message: "Caption deleted successfully" });
+
+    } catch (error) {
+      console.error("Failed to delete caption:", error);
+      res.status(500).json({ message: "Failed to delete caption" });
+    }
+  });
+
+  // Get caption job status
+  app.get("/api/caption-jobs/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const jobId = req.params.id;
+      
+      const job = await storage.getCaptionJob(jobId);
+      if (!job) {
+        return res.status(404).json({ message: "Caption job not found" });
+      }
+
+      if (job.userId !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      res.json(job);
+    } catch (error) {
+      console.error("Failed to get caption job:", error);
+      res.status(500).json({ message: "Failed to get caption job" });
+    }
+  });
+
+  // Get user's caption jobs
+  app.get("/api/caption-jobs", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      const { status, limit = 50, offset = 0 } = req.query;
+      
+      const jobs = await storage.getCaptionJobsByUserId(userId, {
+        status: status as string | undefined,
+        limit: parseInt(limit as string),
+        offset: parseInt(offset as string)
+      });
+      
+      res.json(jobs);
+    } catch (error) {
+      console.error("Failed to get caption jobs:", error);
+      res.status(500).json({ message: "Failed to get caption jobs" });
     }
   });
 

@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { storage } from "./storage";
 import { notificationService } from "./notification-service";
 import elevenLabsService, { TTSGenerationRequest, TTSGenerationResponse } from "./elevenlabs-service";
+import { captionService } from "./caption-service";
 import type { TtsJob, TtsCache, InsertTtsJob, UpdateTtsJob, InsertTtsCache } from "@shared/schema";
 
 export interface TTSJobQueueItem {
@@ -341,6 +342,9 @@ class TTSService extends EventEmitter {
         await this.addToTimeline(job);
       }
 
+      // Automatically generate captions for completed TTS job
+      await this.generateCaptionsForJob(job);
+
       queueItem.endTime = new Date();
       this.emit('jobCompleted', queueItem);
       await this.sendCompletionNotification(job);
@@ -661,6 +665,50 @@ class TTSService extends EventEmitter {
     }
 
     return true;
+  }
+
+  /**
+   * Generate captions automatically for completed TTS job
+   */
+  private async generateCaptionsForJob(job: TtsJob): Promise<void> {
+    try {
+      if (!job.userId || !job.projectId) {
+        console.log(`Skipping caption generation for job ${job.id}: missing user or project ID`);
+        return;
+      }
+
+      // Check if captions already exist for this TTS job
+      const existingCaption = await storage.getCaptionByTtsJobId(job.id);
+      if (existingCaption) {
+        console.log(`Captions already exist for TTS job ${job.id}`);
+        return;
+      }
+
+      console.log(`Generating captions for TTS job ${job.id}`);
+
+      // Generate captions using the caption service
+      await captionService.generateFromTtsJob(job, job.userId, {
+        // Use default settings, but can be customized based on project preferences
+        format: 'srt',
+        language: 'en',
+        maxCharsPerLine: 32,
+        maxLinesPerSegment: 2,
+        minSegmentDuration: 1.0,
+        maxSegmentDuration: 6.0,
+        segmentGap: 0.2,
+        wordsPerMinute: 180,
+        autoSync: true,
+        splitOnPunctuation: true,
+        preserveParagraphs: false
+      });
+
+      console.log(`Captions generated successfully for TTS job ${job.id}`);
+
+    } catch (error) {
+      console.error(`Error generating captions for TTS job ${job.id}:`, error);
+      // Don't throw error to prevent TTS job completion from failing
+      // Caption generation is optional and shouldn't block TTS completion
+    }
   }
 }
 

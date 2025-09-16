@@ -1,5 +1,5 @@
-import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig, type Timeline, type InsertTimeline, type UpdateTimeline, type Scene, type InsertScene, type UpdateScene, type Layer, type InsertLayer, type UpdateLayer, type VisualElement, type InsertVisualElement, type UpdateVisualElement, type AudioTrack, type InsertAudioTrack, type UpdateAudioTrack, type Keyframe, type InsertKeyframe, type UpdateKeyframe, type AnimationCurve, type InsertAnimationCurve, type UpdateAnimationCurve, type TtsVoice, type InsertTtsVoice, type UpdateTtsVoice, type TtsJob, type InsertTtsJob, type UpdateTtsJob, type TtsCache, type InsertTtsCache, type UpdateTtsCache, type TtsConfig, type InsertTtsConfig, type UpdateTtsConfig, type RenderJob, type InsertRenderJob, type UpdateRenderJob, type RenderPreset, type InsertRenderPreset, type UpdateRenderPreset, type RenderCache, type InsertRenderCache, type UpdateRenderCache } from "@shared/schema";
-import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs, timelines, scenes, layers, visualElements, audioTracks, keyframes, animationCurves, ttsVoices, ttsJobs, ttsCache, ttsConfigs, renderJobs, renderPresets, renderCache } from "@shared/schema";
+import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig, type Timeline, type InsertTimeline, type UpdateTimeline, type Scene, type InsertScene, type UpdateScene, type Layer, type InsertLayer, type UpdateLayer, type VisualElement, type InsertVisualElement, type UpdateVisualElement, type AudioTrack, type InsertAudioTrack, type UpdateAudioTrack, type Keyframe, type InsertKeyframe, type UpdateKeyframe, type AnimationCurve, type InsertAnimationCurve, type UpdateAnimationCurve, type TtsVoice, type InsertTtsVoice, type UpdateTtsVoice, type TtsJob, type InsertTtsJob, type UpdateTtsJob, type TtsCache, type InsertTtsCache, type UpdateTtsCache, type TtsConfig, type InsertTtsConfig, type UpdateTtsConfig, type RenderJob, type InsertRenderJob, type UpdateRenderJob, type RenderPreset, type InsertRenderPreset, type UpdateRenderPreset, type RenderCache, type InsertRenderCache, type UpdateRenderCache, type Caption, type InsertCaption, type UpdateCaption, type CaptionSegment, type InsertCaptionSegment, type UpdateCaptionSegment, type CaptionJob, type InsertCaptionJob, type UpdateCaptionJob } from "@shared/schema";
+import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs, timelines, scenes, layers, visualElements, audioTracks, keyframes, animationCurves, ttsVoices, ttsJobs, ttsCache, ttsConfigs, renderJobs, renderPresets, renderCache, captions, captionSegments, captionJobs } from "@shared/schema";
 import { db } from "./db";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -192,6 +192,41 @@ export interface IStorage {
   updateRenderCache(id: string, updates: UpdateRenderCache): Promise<RenderCache | undefined>;
   deleteRenderCache(id: string): Promise<boolean>;
   cleanExpiredRenderCache(): Promise<number>;
+
+  // ========= CAPTION/SUBTITLE OPERATIONS =========
+  
+  // Caption operations
+  getCaption(id: string): Promise<Caption | undefined>;
+  getCaptionsByProjectId(projectId: string): Promise<Caption[]>;
+  getCaptionsByTimelineId(timelineId: string): Promise<Caption[]>;
+  getCaptionsBySceneId(sceneId: string): Promise<Caption[]>;
+  getCaptionByTtsJobId(ttsJobId: string): Promise<Caption | undefined>;
+  getCaptionsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<Caption[]>;
+  getCaptionsByStatus(status: string): Promise<Caption[]>;
+  createCaption(caption: InsertCaption & { projectId: string; createdById: string; timelineId?: string; sceneId?: string }): Promise<Caption>;
+  updateCaption(id: string, updates: UpdateCaption): Promise<Caption | undefined>;
+  deleteCaption(id: string): Promise<boolean>;
+  deleteCaptionsByProjectId(projectId: string): Promise<boolean>;
+  
+  // Caption Segment operations
+  getCaptionSegment(id: string): Promise<CaptionSegment | undefined>;
+  getCaptionSegmentsByCaptionId(captionId: string): Promise<CaptionSegment[]>;
+  getCaptionSegmentsByTimeRange(captionId: string, startTime: number, endTime: number): Promise<CaptionSegment[]>;
+  createCaptionSegment(segment: InsertCaptionSegment & { captionId: string }): Promise<CaptionSegment>;
+  createCaptionSegments(segments: Array<InsertCaptionSegment & { captionId: string }>): Promise<CaptionSegment[]>;
+  updateCaptionSegment(id: string, updates: UpdateCaptionSegment): Promise<CaptionSegment | undefined>;
+  deleteCaptionSegment(id: string): Promise<boolean>;
+  deleteCaptionSegmentsByCaptionId(captionId: string): Promise<boolean>;
+  
+  // Caption Job operations
+  getCaptionJob(id: string): Promise<CaptionJob | undefined>;
+  getCaptionJobsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<CaptionJob[]>;
+  getCaptionJobsByProjectId(projectId: string): Promise<CaptionJob[]>;
+  getCaptionJobByTtsJobId(ttsJobId: string): Promise<CaptionJob | undefined>;
+  getCaptionJobsByStatus(status: string): Promise<CaptionJob[]>;
+  createCaptionJob(job: InsertCaptionJob & { userId: string; projectId: string; ttsJobId?: string }): Promise<CaptionJob>;
+  updateCaptionJob(id: string, updates: UpdateCaptionJob): Promise<CaptionJob | undefined>;
+  deleteCaptionJob(id: string): Promise<boolean>;
 }
 
 // Legacy MemStorage removed - using DatabaseStorage now
@@ -1673,6 +1708,218 @@ export class DatabaseStorage implements IStorage {
     const result = await db.delete(renderCache)
       .where(sql`${renderCache.expiresAt} < NOW()`);
     return result.rowCount ?? 0;
+  }
+
+  // ========= CAPTION/SUBTITLE OPERATIONS IMPLEMENTATION =========
+  
+  // Caption operations
+  async getCaption(id: string): Promise<Caption | undefined> {
+    const [caption] = await db.select().from(captions).where(eq(captions.id, id));
+    return caption || undefined;
+  }
+
+  async getCaptionsByProjectId(projectId: string): Promise<Caption[]> {
+    return await db.select().from(captions)
+      .where(eq(captions.projectId, projectId))
+      .orderBy(desc(captions.createdAt));
+  }
+
+  async getCaptionsByTimelineId(timelineId: string): Promise<Caption[]> {
+    return await db.select().from(captions)
+      .where(eq(captions.timelineId, timelineId))
+      .orderBy(desc(captions.createdAt));
+  }
+
+  async getCaptionsBySceneId(sceneId: string): Promise<Caption[]> {
+    return await db.select().from(captions)
+      .where(eq(captions.sceneId, sceneId))
+      .orderBy(desc(captions.createdAt));
+  }
+
+  async getCaptionByTtsJobId(ttsJobId: string): Promise<Caption | undefined> {
+    const [caption] = await db.select().from(captions)
+      .where(eq(captions.ttsJobId, ttsJobId))
+      .limit(1);
+    return caption || undefined;
+  }
+
+  async getCaptionsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<Caption[]> {
+    let query = db.select().from(captions)
+      .where(eq(captions.createdById, userId));
+    
+    if (options?.status) {
+      query = query.where(eq(captions.status, options.status)) as any;
+    }
+    
+    if (options?.limit) {
+      query = query.limit(options.limit) as any;
+    }
+    
+    if (options?.offset) {
+      query = query.offset(options.offset) as any;
+    }
+    
+    return await query.orderBy(desc(captions.createdAt));
+  }
+
+  async getCaptionsByStatus(status: string): Promise<Caption[]> {
+    return await db.select().from(captions)
+      .where(eq(captions.status, status))
+      .orderBy(desc(captions.createdAt));
+  }
+
+  async createCaption(caption: InsertCaption & { projectId: string; createdById: string; timelineId?: string; sceneId?: string }): Promise<Caption> {
+    const [result] = await db.insert(captions).values(caption as any).returning();
+    return result as Caption;
+  }
+
+  async updateCaption(id: string, updates: UpdateCaption): Promise<Caption | undefined> {
+    const [result] = await db.update(captions)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(captions.id, id))
+      .returning();
+    return result as Caption | undefined;
+  }
+
+  async deleteCaption(id: string): Promise<boolean> {
+    // Also delete related segments
+    await db.delete(captionSegments).where(eq(captionSegments.captionId, id));
+    
+    const result = await db.delete(captions).where(eq(captions.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async deleteCaptionsByProjectId(projectId: string): Promise<boolean> {
+    // First get all caption IDs for this project
+    const projectCaptions = await db.select({ id: captions.id })
+      .from(captions)
+      .where(eq(captions.projectId, projectId));
+    
+    const captionIds = projectCaptions.map(c => c.id);
+    
+    if (captionIds.length > 0) {
+      // Delete segments first
+      await db.delete(captionSegments)
+        .where(sql`${captionSegments.captionId} = ANY(${captionIds})`);
+      
+      // Delete captions
+      const result = await db.delete(captions).where(eq(captions.projectId, projectId));
+      return (result.rowCount ?? 0) > 0;
+    }
+    
+    return true;
+  }
+  
+  // Caption Segment operations
+  async getCaptionSegment(id: string): Promise<CaptionSegment | undefined> {
+    const [segment] = await db.select().from(captionSegments).where(eq(captionSegments.id, id));
+    return segment || undefined;
+  }
+
+  async getCaptionSegmentsByCaptionId(captionId: string): Promise<CaptionSegment[]> {
+    return await db.select().from(captionSegments)
+      .where(eq(captionSegments.captionId, captionId))
+      .orderBy(captionSegments.sequenceNumber);
+  }
+
+  async getCaptionSegmentsByTimeRange(captionId: string, startTime: number, endTime: number): Promise<CaptionSegment[]> {
+    return await db.select().from(captionSegments)
+      .where(and(
+        eq(captionSegments.captionId, captionId),
+        sql`${captionSegments.startTime} <= ${endTime}`,
+        sql`${captionSegments.endTime} >= ${startTime}`
+      ))
+      .orderBy(captionSegments.sequenceNumber);
+  }
+
+  async createCaptionSegment(segment: InsertCaptionSegment & { captionId: string }): Promise<CaptionSegment> {
+    const [result] = await db.insert(captionSegments).values(segment as any).returning();
+    return result as CaptionSegment;
+  }
+
+  async createCaptionSegments(segments: Array<InsertCaptionSegment & { captionId: string }>): Promise<CaptionSegment[]> {
+    const results = await db.insert(captionSegments).values(segments as any).returning();
+    return results as CaptionSegment[];
+  }
+
+  async updateCaptionSegment(id: string, updates: UpdateCaptionSegment): Promise<CaptionSegment | undefined> {
+    const [result] = await db.update(captionSegments)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(captionSegments.id, id))
+      .returning();
+    return result as CaptionSegment | undefined;
+  }
+
+  async deleteCaptionSegment(id: string): Promise<boolean> {
+    const result = await db.delete(captionSegments).where(eq(captionSegments.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async deleteCaptionSegmentsByCaptionId(captionId: string): Promise<boolean> {
+    const result = await db.delete(captionSegments).where(eq(captionSegments.captionId, captionId));
+    return (result.rowCount ?? 0) > 0;
+  }
+  
+  // Caption Job operations
+  async getCaptionJob(id: string): Promise<CaptionJob | undefined> {
+    const [job] = await db.select().from(captionJobs).where(eq(captionJobs.id, id));
+    return job || undefined;
+  }
+
+  async getCaptionJobsByUserId(userId: string, options?: { status?: string; limit?: number; offset?: number }): Promise<CaptionJob[]> {
+    let query = db.select().from(captionJobs)
+      .where(eq(captionJobs.userId, userId));
+    
+    if (options?.status) {
+      query = query.where(eq(captionJobs.status, options.status)) as any;
+    }
+    
+    if (options?.limit) {
+      query = query.limit(options.limit) as any;
+    }
+    
+    if (options?.offset) {
+      query = query.offset(options.offset) as any;
+    }
+    
+    return await query.orderBy(desc(captionJobs.createdAt));
+  }
+
+  async getCaptionJobsByProjectId(projectId: string): Promise<CaptionJob[]> {
+    return await db.select().from(captionJobs)
+      .where(eq(captionJobs.projectId, projectId))
+      .orderBy(desc(captionJobs.createdAt));
+  }
+
+  async getCaptionJobByTtsJobId(ttsJobId: string): Promise<CaptionJob | undefined> {
+    const [job] = await db.select().from(captionJobs)
+      .where(eq(captionJobs.ttsJobId, ttsJobId))
+      .limit(1);
+    return job || undefined;
+  }
+
+  async getCaptionJobsByStatus(status: string): Promise<CaptionJob[]> {
+    return await db.select().from(captionJobs)
+      .where(eq(captionJobs.status, status))
+      .orderBy(desc(captionJobs.createdAt));
+  }
+
+  async createCaptionJob(job: InsertCaptionJob & { userId: string; projectId: string; ttsJobId?: string }): Promise<CaptionJob> {
+    const [result] = await db.insert(captionJobs).values(job as any).returning();
+    return result as CaptionJob;
+  }
+
+  async updateCaptionJob(id: string, updates: UpdateCaptionJob): Promise<CaptionJob | undefined> {
+    const [result] = await db.update(captionJobs)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(captionJobs.id, id))
+      .returning();
+    return result as CaptionJob | undefined;
+  }
+
+  async deleteCaptionJob(id: string): Promise<boolean> {
+    const result = await db.delete(captionJobs).where(eq(captionJobs.id, id));
+    return (result.rowCount ?? 0) > 0;
   }
 }
 

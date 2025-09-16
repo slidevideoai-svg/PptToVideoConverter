@@ -213,6 +213,17 @@ export default function TimelineEditor({
     enabled: !!timelineState.selectedScene,
   });
 
+  // Fetch captions for project
+  const { data: captions } = useQuery<any[]>({
+    queryKey: ["/api/projects", projectId, "captions"],
+    queryFn: async () => {
+      const response = await fetch(`/api/projects/${projectId}/captions`);
+      if (!response.ok) throw new Error("Failed to fetch captions");
+      return response.json();
+    },
+    staleTime: 30 * 1000, // 30 seconds
+  });
+
   // Fetch all keyframes for visual elements and audio tracks
   const { data: keyframes } = useQuery<Keyframe[]>({
     queryKey: ["/api/keyframes", visualElements?.map(e => e.id) || [], audioTracks?.map(t => t.id) || []],
@@ -1360,6 +1371,131 @@ export default function TimelineEditor({
                         data-testid={`keyframe-audio-${keyframe.id}`}
                       />
                     ))}
+                  </div>
+                );
+              })}
+
+              {/* Caption Tracks */}
+              {captions?.filter(caption => caption.status === 'completed').map((caption, captionIndex) => {
+                const yOffset = (visualElements?.length || 0) * 40 + (audioTracks?.length || 0) * 60 + captionIndex * 50;
+                const isSelected = timelineState.selectedElement === caption.id;
+                
+                // For demo purposes, assume captions sync with timeline duration
+                const captionDuration = caption.duration || 0;
+                const captionFrames = Math.floor(captionDuration * (timeline?.fps || 30));
+                const captionWidth = frameToPixel(captionFrames);
+                
+                return (
+                  <div key={caption.id} className="relative">
+                    {/* Caption Track Header */}
+                    <div
+                      className={`absolute h-10 rounded border-2 overflow-hidden cursor-pointer transition-all ${
+                        isSelected
+                          ? 'border-teal-400 shadow-lg bg-teal-50/30'
+                          : 'border-teal-400/50 hover:border-teal-400 bg-teal-50/10'
+                      }`}
+                      style={{
+                        left: 0,
+                        width: captionWidth || 200, // Default width if duration not available
+                        top: yOffset + 10,
+                        background: `linear-gradient(to bottom, rgba(20, 184, 166, 0.2), rgba(20, 184, 166, 0.1))`
+                      }}
+                      onClick={() => setTimelineState(prev => ({ ...prev, selectedElement: caption.id }))}
+                      data-testid={`timeline-caption-track-${caption.id}`}
+                    >
+                      {/* Track header */}
+                      <div className="flex items-center justify-between px-2 py-1 h-4 bg-teal-600/20">
+                        <div className="flex items-center gap-1">
+                          <div className="px-1 py-0.5 rounded text-xs font-medium bg-teal-600 text-white">
+                            SRT
+                          </div>
+                          <span className="text-xs text-teal-800 dark:text-teal-200 font-medium truncate max-w-20">
+                            {caption.title}
+                          </span>
+                        </div>
+                        
+                        <div className="flex items-center gap-1">
+                          <span className="text-xs text-teal-700 dark:text-teal-300">
+                            {caption.segmentCount} segments
+                          </span>
+                        </div>
+                      </div>
+                      
+                      {/* Caption segments visualization */}
+                      <div className="h-6 flex items-center px-1 relative overflow-hidden">
+                        {/* Generate caption segment bars */}
+                        {Array.from({ length: Math.min(caption.segmentCount || 10, 20) }, (_, i) => {
+                          const segmentWidth = (captionWidth || 200) / (caption.segmentCount || 10);
+                          return (
+                            <div
+                              key={i}
+                              className="h-4 mx-0.5 rounded-sm bg-teal-500/60 border border-teal-600/30"
+                              style={{ 
+                                width: `${Math.max(segmentWidth - 2, 8)}px`,
+                                minWidth: '8px'
+                              }}
+                              title={`Caption segment ${i + 1}`}
+                            />
+                          );
+                        })}
+                        
+                        {/* Current caption highlight during playback */}
+                        {timelineState.isPlaying && captionDuration > 0 && (
+                          <div 
+                            className="absolute top-0 left-0 h-full bg-teal-400/40 transition-all border-r-2 border-teal-600"
+                            style={{ 
+                              width: `${Math.max(0, Math.min(100, 
+                                (timelineState.currentFrame / captionFrames) * 100
+                              ))}%`
+                            }}
+                          />
+                        )}
+                      </div>
+                    </div>
+                    
+                    {/* Resize handles for selected caption track */}
+                    {isSelected && (
+                      <>
+                        <div
+                          className="absolute w-2 h-10 cursor-ew-resize bg-teal-500/70 hover:bg-teal-500 rounded-l"
+                          style={{
+                            left: -1,
+                            top: yOffset + 10,
+                          }}
+                          title="Adjust caption start time"
+                        />
+                        <div
+                          className="absolute w-2 h-10 cursor-ew-resize bg-teal-500/70 hover:bg-teal-500 rounded-r"
+                          style={{
+                            left: (captionWidth || 200) - 1,
+                            top: yOffset + 10,
+                          }}
+                          title="Adjust caption end time"
+                        />
+                      </>
+                    )}
+                    
+                    {/* Individual caption segments as timeline markers */}
+                    {caption.segments?.slice(0, 10).map((segment: any, segmentIndex: number) => {
+                      // Calculate segment position based on timing
+                      const segmentStartFrame = Math.floor((segment.startTime || 0) * (timeline?.fps || 30));
+                      const segmentDurationFrames = Math.floor(((segment.endTime || 0) - (segment.startTime || 0)) * (timeline?.fps || 30));
+                      
+                      return (
+                        <div
+                          key={segment.id}
+                          className="absolute rounded cursor-pointer border border-teal-600/40 bg-teal-400/20 hover:bg-teal-400/40 transition-colors"
+                          style={{
+                            left: frameToPixel(segmentStartFrame),
+                            width: Math.max(frameToPixel(segmentDurationFrames), 20),
+                            height: 6,
+                            top: yOffset + 32,
+                          }}
+                          title={`"${segment.text.substring(0, 50)}..." (${formatDuration(segment.startTime)} - ${formatDuration(segment.endTime)})`}
+                          data-testid={`caption-segment-${segment.id}`}
+                        />
+                      );
+                    })}
                   </div>
                 );
               })}
