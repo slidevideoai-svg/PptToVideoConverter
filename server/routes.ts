@@ -784,7 +784,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           projectName: project.name,
           invitedBy: userId,
           role 
-        }
+        } as Record<string, any>
       });
       
       res.status(201).json({
@@ -882,7 +882,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           projectId: req.params.id, 
           projectName: project.name,
           removedBy: currentUserId
-        }
+        } as Record<string, any>
       });
       
       res.status(204).send();
@@ -1001,7 +1001,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           exportId: exportConfig.id,
           format: exportData.format,
           quality: exportData.quality
-        }
+        } as Record<string, any>
       });
       
       // Add to export queue for processing
@@ -1152,7 +1152,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             exportId: exportConfig.id,
             format: exportConfig.format,
             quality: exportConfig.quality
-          }
+          } as Record<string, any>
         });
       }
       
@@ -1292,7 +1292,7 @@ async function processProjectAsync(projectId: string) {
       status: "processing", 
       progress: 10 
     });
-    await notificationService.notifyConversionProcessing(project.userId, projectId);
+    await notificationService.notifyConversionProcessing(project.userId!, projectId);
 
     // Simulate processing steps with progress updates
     const progressSteps = [25, 50, 75, 95];
@@ -1300,7 +1300,7 @@ async function processProjectAsync(projectId: string) {
       await new Promise(resolve => setTimeout(resolve, 2000));
       await storage.updateProject(projectId, { progress });
       // Send progress notifications at key milestones
-      await notificationService.notifyConversionProgress(project.userId, projectId, progress);
+      await notificationService.notifyConversionProgress(project.userId!, projectId, progress);
     }
 
     // Complete processing
@@ -1314,7 +1314,7 @@ async function processProjectAsync(projectId: string) {
     });
 
     // Send completion notification
-    await notificationService.notifyConversionCompleted(project.userId, projectId, project.name);
+    await notificationService.notifyConversionCompleted(project.userId!, projectId, project.name!);
 
   } catch (error) {
     console.error(`Error processing project ${projectId}:`, error);
@@ -1329,7 +1329,7 @@ async function processProjectAsync(projectId: string) {
       
       // Send failure notification
       await notificationService.notifyConversionFailed(
-        project.userId, 
+        project.userId!, 
         projectId, 
         "Unable to process the uploaded file. Please check the file format and try again."
       );

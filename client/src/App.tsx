@@ -11,6 +11,7 @@ import Dashboard from "@/pages/dashboard";
 import Upload from "@/pages/upload";
 import Projects from "@/pages/projects";
 import Templates from "@/pages/templates";
+import Notifications from "@/pages/notifications";
 import Settings from "@/pages/settings";
 import SlideEditor from "@/pages/slide-editor";
 import Login from "@/pages/login";
@@ -40,6 +41,11 @@ function Router() {
       <Route path="/templates">
         <ProtectedRoute>
           <Templates />
+        </ProtectedRoute>
+      </Route>
+      <Route path="/notifications">
+        <ProtectedRoute>
+          <Notifications />
         </ProtectedRoute>
       </Route>
       <Route path="/settings">
