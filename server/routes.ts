@@ -1,7 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
-import { storage } from "./storage";
-import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema } from "@shared/schema";
+import { storage, ValidationError } from "./storage";
+import { insertProjectSchema, updateProjectSchema, insertApiConfigSchema, insertUserSchema, insertTemplateSchema, updateTemplateSchema, insertSlideSchema, insertSlideElementSchema, insertExportConfigSchema, insertTimelineSchema, updateTimelineSchema, insertSceneSchema, updateSceneSchema, insertLayerSchema, updateLayerSchema, insertVisualElementSchema, updateVisualElementSchema, insertAudioTrackSchema, updateAudioTrackSchema, insertKeyframeSchema, updateKeyframeSchema, insertAnimationCurveSchema, updateAnimationCurveSchema } from "@shared/schema";
 import { z } from "zod";
 import multer from "multer";
 import path from "path";
@@ -1270,6 +1270,1148 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error deleting notification:", error);
       res.status(500).json({ message: "Failed to delete notification" });
+    }
+  });
+
+  // ========= VIDEO EDITOR SCENE GRAPH API ROUTES =========
+
+  // Timeline routes
+  app.get("/api/projects/:projectId/timelines", requireAuth, async (req, res) => {
+    try {
+      const { projectId } = req.params;
+      
+      // Verify project ownership
+      const project = await storage.getProject(projectId);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const timelines = await storage.getTimelinesByProjectId(projectId);
+      res.json(timelines);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch timelines" });
+    }
+  });
+
+  app.post("/api/projects/:projectId/timelines", requireAuth, async (req, res) => {
+    try {
+      const { projectId } = req.params;
+      const timelineData = insertTimelineSchema.parse(req.body);
+      
+      // Verify project ownership
+      const project = await storage.getProject(projectId);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const timeline = await storage.createTimeline({ ...timelineData, projectId });
+      res.status(201).json(timeline);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create timeline" });
+    }
+  });
+
+  app.put("/api/timelines/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = updateTimelineSchema.parse(req.body);
+      
+      // Verify ownership through project
+      const timeline = await storage.getTimeline(id);
+      if (!timeline) return res.status(404).json({ message: "Timeline not found" });
+      
+      const project = await storage.getProject(timeline.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedTimeline = await storage.updateTimeline(id, updates);
+      res.json(updatedTimeline);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update timeline" });
+    }
+  });
+
+  // Scene routes
+  app.get("/api/timelines/:timelineId/scenes", requireAuth, async (req, res) => {
+    try {
+      const { timelineId } = req.params;
+      
+      // Verify ownership
+      const timeline = await storage.getTimeline(timelineId);
+      if (!timeline) return res.status(404).json({ message: "Timeline not found" });
+      
+      const project = await storage.getProject(timeline.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const scenes = await storage.getScenesByTimelineId(timelineId);
+      res.json(scenes);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch scenes" });
+    }
+  });
+
+  app.post("/api/timelines/:timelineId/scenes", requireAuth, async (req, res) => {
+    try {
+      const { timelineId } = req.params;
+      const sceneData = insertSceneSchema.parse(req.body);
+      
+      // Verify ownership
+      const timeline = await storage.getTimeline(timelineId);
+      if (!timeline) return res.status(404).json({ message: "Timeline not found" });
+      
+      const project = await storage.getProject(timeline.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const scene = await storage.createScene({ ...sceneData, timelineId });
+      res.status(201).json(scene);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create scene" });
+    }
+  });
+
+  app.put("/api/scenes/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = updateSceneSchema.parse(req.body);
+      
+      // Verify ownership
+      const scene = await storage.getScene(id);
+      if (!scene) return res.status(404).json({ message: "Scene not found" });
+      
+      const timeline = await storage.getTimeline(scene.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedScene = await storage.updateScene(id, updates);
+      res.json(updatedScene);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update scene" });
+    }
+  });
+
+  // Layer routes
+  app.get("/api/scenes/:sceneId/layers", requireAuth, async (req, res) => {
+    try {
+      const { sceneId } = req.params;
+      
+      // Verify ownership
+      const scene = await storage.getScene(sceneId);
+      if (!scene) return res.status(404).json({ message: "Scene not found" });
+      
+      const timeline = await storage.getTimeline(scene.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const layers = await storage.getLayersBySceneId(sceneId);
+      res.json(layers);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch layers" });
+    }
+  });
+
+  app.post("/api/scenes/:sceneId/layers", requireAuth, async (req, res) => {
+    try {
+      const { sceneId } = req.params;
+      const layerData = insertLayerSchema.parse(req.body);
+      
+      // Verify ownership
+      const scene = await storage.getScene(sceneId);
+      if (!scene) return res.status(404).json({ message: "Scene not found" });
+      
+      const timeline = await storage.getTimeline(scene.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const layer = await storage.createLayer({ ...layerData, sceneId });
+      res.status(201).json(layer);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create layer" });
+    }
+  });
+
+  app.put("/api/layers/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = updateLayerSchema.parse(req.body);
+      
+      // Verify ownership
+      const layer = await storage.getLayer(id);
+      if (!layer) return res.status(404).json({ message: "Layer not found" });
+      
+      const scene = await storage.getScene(layer.sceneId!);
+      const timeline = await storage.getTimeline(scene!.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedLayer = await storage.updateLayer(id, updates);
+      res.json(updatedLayer);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update layer" });
+    }
+  });
+
+  // Visual Element routes
+  app.get("/api/layers/:layerId/elements", requireAuth, async (req, res) => {
+    try {
+      const { layerId } = req.params;
+      
+      // Verify ownership
+      const layer = await storage.getLayer(layerId);
+      if (!layer) return res.status(404).json({ message: "Layer not found" });
+      
+      const scene = await storage.getScene(layer.sceneId!);
+      const timeline = await storage.getTimeline(scene!.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const elements = await storage.getVisualElementsByLayerId(layerId);
+      res.json(elements);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch visual elements" });
+    }
+  });
+
+  app.post("/api/layers/:layerId/elements", requireAuth, async (req, res) => {
+    try {
+      const { layerId } = req.params;
+      const elementData = insertVisualElementSchema.parse(req.body);
+      
+      // Verify ownership
+      const layer = await storage.getLayer(layerId);
+      if (!layer) return res.status(404).json({ message: "Layer not found" });
+      
+      const scene = await storage.getScene(layer.sceneId!);
+      const timeline = await storage.getTimeline(scene!.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const element = await storage.createVisualElement({ ...elementData, layerId });
+      res.status(201).json(element);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create visual element" });
+    }
+  });
+
+  app.put("/api/elements/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = updateVisualElementSchema.parse(req.body);
+      
+      // Verify ownership
+      const element = await storage.getVisualElement(id);
+      if (!element) return res.status(404).json({ message: "Visual element not found" });
+      
+      const layer = await storage.getLayer(element.layerId!);
+      const scene = await storage.getScene(layer!.sceneId!);
+      const timeline = await storage.getTimeline(scene!.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedElement = await storage.updateVisualElement(id, updates);
+      res.json(updatedElement);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update visual element" });
+    }
+  });
+
+  // Audio Track routes
+  app.get("/api/scenes/:sceneId/audio", requireAuth, async (req, res) => {
+    try {
+      const { sceneId } = req.params;
+      
+      // Verify ownership
+      const scene = await storage.getScene(sceneId);
+      if (!scene) return res.status(404).json({ message: "Scene not found" });
+      
+      const timeline = await storage.getTimeline(scene.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const audioTracks = await storage.getAudioTracksBySceneId(sceneId);
+      res.json(audioTracks);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch audio tracks" });
+    }
+  });
+
+  app.post("/api/scenes/:sceneId/audio", requireAuth, async (req, res) => {
+    try {
+      const { sceneId } = req.params;
+      const audioData = insertAudioTrackSchema.parse(req.body);
+      
+      // Verify ownership
+      const scene = await storage.getScene(sceneId);
+      if (!scene) return res.status(404).json({ message: "Scene not found" });
+      
+      const timeline = await storage.getTimeline(scene.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const audioTrack = await storage.createAudioTrack({ ...audioData, sceneId });
+      res.status(201).json(audioTrack);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create audio track" });
+    }
+  });
+
+  app.put("/api/audio/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = updateAudioTrackSchema.parse(req.body);
+      
+      // Verify ownership
+      const audioTrack = await storage.getAudioTrack(id);
+      if (!audioTrack) return res.status(404).json({ message: "Audio track not found" });
+      
+      const scene = await storage.getScene(audioTrack.sceneId!);
+      const timeline = await storage.getTimeline(scene!.timelineId!);
+      const project = await storage.getProject(timeline!.projectId!);
+      if (!project || project.userId !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedAudioTrack = await storage.updateAudioTrack(id, updates);
+      res.json(updatedAudioTrack);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update audio track" });
+    }
+  });
+
+  // Keyframe routes
+  app.get("/api/elements/:elementId/keyframes", requireAuth, async (req, res) => {
+    try {
+      const { elementId } = req.params;
+      const { elementType = "visual" } = req.query;
+      
+      let keyframes: any[] = [];
+      
+      if (elementType === "visual") {
+        const element = await storage.getVisualElement(elementId);
+        if (!element) return res.status(404).json({ message: "Visual element not found" });
+        
+        // Verify ownership
+        const layer = await storage.getLayer(element.layerId!);
+        const scene = await storage.getScene(layer!.sceneId!);
+        const timeline = await storage.getTimeline(scene!.timelineId!);
+        const project = await storage.getProject(timeline!.projectId!);
+        if (!project || project.userId !== getCurrentUserId(req)) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+        
+        keyframes = await storage.getKeyframesByVisualElementId(elementId);
+      } else if (elementType === "audio") {
+        const audioTrack = await storage.getAudioTrack(elementId);
+        if (!audioTrack) return res.status(404).json({ message: "Audio track not found" });
+        
+        // Verify ownership
+        const scene = await storage.getScene(audioTrack.sceneId!);
+        const timeline = await storage.getTimeline(scene!.timelineId!);
+        const project = await storage.getProject(timeline!.projectId!);
+        if (!project || project.userId !== getCurrentUserId(req)) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+        
+        keyframes = await storage.getKeyframesByAudioTrackId(elementId);
+      } else if (elementType === "layer") {
+        const layer = await storage.getLayer(elementId);
+        if (!layer) return res.status(404).json({ message: "Layer not found" });
+        
+        // Verify ownership
+        const scene = await storage.getScene(layer.sceneId!);
+        const timeline = await storage.getTimeline(scene!.timelineId!);
+        const project = await storage.getProject(timeline!.projectId!);
+        if (!project || project.userId !== getCurrentUserId(req)) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+        
+        keyframes = await storage.getKeyframesByLayerId(elementId);
+      }
+      
+      res.json(keyframes);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch keyframes" });
+    }
+  });
+
+  app.post("/api/elements/:elementId/keyframes", requireAuth, async (req, res) => {
+    try {
+      const { elementId } = req.params;
+      const { elementType = "visual" } = req.query;
+      const keyframeData = insertKeyframeSchema.parse(req.body);
+      
+      // Prepare keyframe data based on element type
+      let finalKeyframeData: any = { ...keyframeData };
+      
+      if (elementType === "visual") {
+        const element = await storage.getVisualElement(elementId);
+        if (!element) return res.status(404).json({ message: "Visual element not found" });
+        
+        // Verify ownership
+        const layer = await storage.getLayer(element.layerId!);
+        const scene = await storage.getScene(layer!.sceneId!);
+        const timeline = await storage.getTimeline(scene!.timelineId!);
+        const project = await storage.getProject(timeline!.projectId!);
+        if (!project || project.userId !== getCurrentUserId(req)) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+        
+        finalKeyframeData.visualElementId = elementId;
+      } else if (elementType === "audio") {
+        const audioTrack = await storage.getAudioTrack(elementId);
+        if (!audioTrack) return res.status(404).json({ message: "Audio track not found" });
+        
+        // Verify ownership
+        const scene = await storage.getScene(audioTrack.sceneId!);
+        const timeline = await storage.getTimeline(scene!.timelineId!);
+        const project = await storage.getProject(timeline!.projectId!);
+        if (!project || project.userId !== getCurrentUserId(req)) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+        
+        finalKeyframeData.audioTrackId = elementId;
+      } else if (elementType === "layer") {
+        const layer = await storage.getLayer(elementId);
+        if (!layer) return res.status(404).json({ message: "Layer not found" });
+        
+        // Verify ownership
+        const scene = await storage.getScene(layer.sceneId!);
+        const timeline = await storage.getTimeline(scene!.timelineId!);
+        const project = await storage.getProject(timeline!.projectId!);
+        if (!project || project.userId !== getCurrentUserId(req)) {
+          return res.status(403).json({ message: "Access denied" });
+        }
+        
+        finalKeyframeData.layerId = elementId;
+      }
+      
+      const keyframe = await storage.createKeyframe(finalKeyframeData);
+      res.status(201).json(keyframe);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create keyframe" });
+    }
+  });
+
+  app.put("/api/keyframes/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = updateKeyframeSchema.parse(req.body);
+      
+      // Verify ownership through the keyframe's associated element
+      const keyframe = await storage.getKeyframe(id);
+      if (!keyframe) return res.status(404).json({ message: "Keyframe not found" });
+      
+      // Check ownership based on which element type the keyframe belongs to
+      let hasAccess = false;
+      
+      if (keyframe.visualElementId) {
+        const element = await storage.getVisualElement(keyframe.visualElementId);
+        if (element) {
+          const layer = await storage.getLayer(element.layerId!);
+          const scene = await storage.getScene(layer!.sceneId!);
+          const timeline = await storage.getTimeline(scene!.timelineId!);
+          const project = await storage.getProject(timeline!.projectId!);
+          hasAccess = project?.userId === getCurrentUserId(req);
+        }
+      } else if (keyframe.audioTrackId) {
+        const audioTrack = await storage.getAudioTrack(keyframe.audioTrackId);
+        if (audioTrack) {
+          const scene = await storage.getScene(audioTrack.sceneId!);
+          const timeline = await storage.getTimeline(scene!.timelineId!);
+          const project = await storage.getProject(timeline!.projectId!);
+          hasAccess = project?.userId === getCurrentUserId(req);
+        }
+      } else if (keyframe.layerId) {
+        const layer = await storage.getLayer(keyframe.layerId);
+        if (layer) {
+          const scene = await storage.getScene(layer.sceneId!);
+          const timeline = await storage.getTimeline(scene!.timelineId!);
+          const project = await storage.getProject(timeline!.projectId!);
+          hasAccess = project?.userId === getCurrentUserId(req);
+        }
+      }
+      
+      if (!hasAccess) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedKeyframe = await storage.updateKeyframe(id, updates);
+      res.json(updatedKeyframe);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to update keyframe" });
+    }
+  });
+
+  app.delete("/api/keyframes/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      
+      // Verify ownership (similar to update)
+      const keyframe = await storage.getKeyframe(id);
+      if (!keyframe) return res.status(404).json({ message: "Keyframe not found" });
+      
+      // Check ownership based on which element type the keyframe belongs to
+      let hasAccess = false;
+      
+      if (keyframe.visualElementId) {
+        const element = await storage.getVisualElement(keyframe.visualElementId);
+        if (element) {
+          const layer = await storage.getLayer(element.layerId!);
+          const scene = await storage.getScene(layer!.sceneId!);
+          const timeline = await storage.getTimeline(scene!.timelineId!);
+          const project = await storage.getProject(timeline!.projectId!);
+          hasAccess = project?.userId === getCurrentUserId(req);
+        }
+      } else if (keyframe.audioTrackId) {
+        const audioTrack = await storage.getAudioTrack(keyframe.audioTrackId);
+        if (audioTrack) {
+          const scene = await storage.getScene(audioTrack.sceneId!);
+          const timeline = await storage.getTimeline(scene!.timelineId!);
+          const project = await storage.getProject(timeline!.projectId!);
+          hasAccess = project?.userId === getCurrentUserId(req);
+        }
+      } else if (keyframe.layerId) {
+        const layer = await storage.getLayer(keyframe.layerId);
+        if (layer) {
+          const scene = await storage.getScene(layer.sceneId!);
+          const timeline = await storage.getTimeline(scene!.timelineId!);
+          const project = await storage.getProject(timeline!.projectId!);
+          hasAccess = project?.userId === getCurrentUserId(req);
+        }
+      }
+      
+      if (!hasAccess) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const deleted = await storage.deleteKeyframe(id);
+      if (!deleted) {
+        return res.status(404).json({ message: "Keyframe not found" });
+      }
+      
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete keyframe" });
+    }
+  });
+
+  // Animation Curve routes
+  app.get("/api/animation-curves", requireAuth, async (req, res) => {
+    try {
+      const userId = getCurrentUserId(req)!;
+      
+      // Get both built-in curves and user's custom curves
+      const [builtInCurves, userCurves] = await Promise.all([
+        storage.getAnimationCurves(),
+        storage.getAnimationCurvesByUserId(userId)
+      ]);
+      
+      res.json([...builtInCurves, ...userCurves]);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch animation curves" });
+    }
+  });
+
+  app.post("/api/animation-curves", requireAuth, async (req, res) => {
+    try {
+      const curveData = insertAnimationCurveSchema.parse(req.body);
+      const userId = getCurrentUserId(req)!;
+      
+      const curve = await storage.createAnimationCurve({ ...curveData, createdById: userId });
+      res.status(201).json(curve);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create animation curve" });
+    }
+  });
+
+  app.put("/api/animation-curves/:id", requireAuth, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const updates = updateAnimationCurveSchema.parse(req.body);
+      
+      // Verify ownership
+      const curve = await storage.getAnimationCurve(id);
+      if (!curve) return res.status(404).json({ message: "Animation curve not found" });
+      
+      if (curve.createdById !== getCurrentUserId(req)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updatedCurve = await storage.updateAnimationCurve(id, updates);
+      res.json(updatedCurve);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to update animation curve" });
+    }
+  });
+
+  // ========= VIDEO EDITOR ROUTES =========
+
+  // Authorization helper for video editor resources
+  async function checkVideoEditorAccess(req: Request, resourceId: string, resourceType: string): Promise<{ authorized: boolean; projectId?: string }> {
+    const userId = getCurrentUserId(req)!;
+    
+    // Resolve project ownership through the resource chain
+    const projectId = await resolveProjectOwnership(resourceId, resourceType);
+    if (!projectId) {
+      return { authorized: false };
+    }
+    
+    // Check if user has access to the project
+    const hasAccess = await storage.checkProjectAccess(projectId, userId);
+    return { authorized: hasAccess, projectId };
+  }
+
+  // Timeline Routes
+  app.get("/api/projects/:projectId/timelines", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.projectId, 'project');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const timelines = await storage.getTimelinesByProjectId(req.params.projectId);
+      res.json(timelines);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch timelines" });
+    }
+  });
+
+  app.post("/api/projects/:projectId/timelines", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.projectId, 'project');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const timelineData = insertTimelineSchema.parse(req.body);
+      const timeline = await storage.createTimeline({
+        ...timelineData,
+        projectId: req.params.projectId
+      });
+      
+      res.status(201).json(timeline);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to create timeline" });
+    }
+  });
+
+  app.put("/api/timelines/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'timeline');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = updateTimelineSchema.parse(req.body);
+      const timeline = await storage.updateTimeline(req.params.id, updates);
+      res.json(timeline);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to update timeline" });
+    }
+  });
+
+  app.delete("/api/timelines/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'timeline');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteTimeline(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete timeline" });
+    }
+  });
+
+  // Scene Routes
+  app.get("/api/timelines/:timelineId/scenes", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.timelineId, 'timeline');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const scenes = await storage.getScenesByTimelineId(req.params.timelineId);
+      res.json(scenes);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch scenes" });
+    }
+  });
+
+  app.post("/api/timelines/:timelineId/scenes", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.timelineId, 'timeline');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const sceneData = insertSceneSchema.parse(req.body);
+      const scene = await storage.createScene({
+        ...sceneData,
+        timelineId: req.params.timelineId
+      });
+      
+      res.status(201).json(scene);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to create scene" });
+    }
+  });
+
+  app.put("/api/scenes/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'scene');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = updateSceneSchema.parse(req.body);
+      const scene = await storage.updateScene(req.params.id, updates);
+      res.json(scene);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to update scene" });
+    }
+  });
+
+  app.delete("/api/scenes/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'scene');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteScene(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete scene" });
+    }
+  });
+
+  // Layer Routes
+  app.get("/api/scenes/:sceneId/layers", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.sceneId, 'scene');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const layers = await storage.getLayersBySceneId(req.params.sceneId);
+      res.json(layers);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch layers" });
+    }
+  });
+
+  app.post("/api/scenes/:sceneId/layers", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.sceneId, 'scene');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const layerData = insertLayerSchema.parse(req.body);
+      const layer = await storage.createLayer({
+        ...layerData,
+        sceneId: req.params.sceneId
+      });
+      
+      res.status(201).json(layer);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to create layer" });
+    }
+  });
+
+  app.put("/api/layers/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'layer');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = updateLayerSchema.parse(req.body);
+      const layer = await storage.updateLayer(req.params.id, updates);
+      res.json(layer);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to update layer" });
+    }
+  });
+
+  app.delete("/api/layers/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'layer');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteLayer(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete layer" });
+    }
+  });
+
+  // Visual Element Routes
+  app.get("/api/layers/:layerId/elements", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.layerId, 'layer');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const elements = await storage.getVisualElementsByLayerId(req.params.layerId);
+      res.json(elements);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch visual elements" });
+    }
+  });
+
+  app.post("/api/layers/:layerId/elements", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.layerId, 'layer');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const elementData = insertVisualElementSchema.parse(req.body);
+      const element = await storage.createVisualElement({
+        ...elementData,
+        layerId: req.params.layerId
+      });
+      
+      res.status(201).json(element);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to create visual element" });
+    }
+  });
+
+  app.put("/api/visual-elements/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'visual_element');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = updateVisualElementSchema.parse(req.body);
+      const element = await storage.updateVisualElement(req.params.id, updates);
+      res.json(element);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to update visual element" });
+    }
+  });
+
+  app.delete("/api/visual-elements/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'visual_element');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteVisualElement(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete visual element" });
+    }
+  });
+
+  // Audio Track Routes
+  app.get("/api/scenes/:sceneId/audio-tracks", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.sceneId, 'scene');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const tracks = await storage.getAudioTracksBySceneId(req.params.sceneId);
+      res.json(tracks);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch audio tracks" });
+    }
+  });
+
+  app.post("/api/scenes/:sceneId/audio-tracks", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.sceneId, 'scene');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const trackData = insertAudioTrackSchema.parse(req.body);
+      const track = await storage.createAudioTrack({
+        ...trackData,
+        sceneId: req.params.sceneId
+      });
+      
+      res.status(201).json(track);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to create audio track" });
+    }
+  });
+
+  app.put("/api/audio-tracks/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'audio_track');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = updateAudioTrackSchema.parse(req.body);
+      const track = await storage.updateAudioTrack(req.params.id, updates);
+      res.json(track);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to update audio track" });
+    }
+  });
+
+  app.delete("/api/audio-tracks/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'audio_track');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteAudioTrack(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete audio track" });
+    }
+  });
+
+  // Keyframe Routes
+  app.get("/api/visual-elements/:elementId/keyframes", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.elementId, 'visual_element');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const keyframes = await storage.getKeyframesByVisualElementId(req.params.elementId);
+      res.json(keyframes);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch keyframes" });
+    }
+  });
+
+  app.get("/api/audio-tracks/:trackId/keyframes", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.trackId, 'audio_track');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const keyframes = await storage.getKeyframesByAudioTrackId(req.params.trackId);
+      res.json(keyframes);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch keyframes" });
+    }
+  });
+
+  app.get("/api/layers/:layerId/keyframes", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.layerId, 'layer');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const keyframes = await storage.getKeyframesByLayerId(req.params.layerId);
+      res.json(keyframes);
+    } catch (error) {
+      res.status(500).json({ message: "Failed to fetch keyframes" });
+    }
+  });
+
+  app.post("/api/keyframes", requireAuth, async (req, res) => {
+    try {
+      const keyframeData = insertKeyframeSchema.parse(req.body);
+      
+      // Determine which element this keyframe belongs to and check access
+      let authorized = false;
+      if (keyframeData.visualElementId) {
+        const access = await checkVideoEditorAccess(req, keyframeData.visualElementId, 'visual_element');
+        authorized = access.authorized;
+      } else if (keyframeData.audioTrackId) {
+        const access = await checkVideoEditorAccess(req, keyframeData.audioTrackId, 'audio_track');
+        authorized = access.authorized;
+      } else if (keyframeData.layerId) {
+        const access = await checkVideoEditorAccess(req, keyframeData.layerId, 'layer');
+        authorized = access.authorized;
+      }
+      
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const keyframe = await storage.createKeyframe(keyframeData);
+      res.status(201).json(keyframe);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to create keyframe" });
+    }
+  });
+
+  app.put("/api/keyframes/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'keyframe');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const updates = updateKeyframeSchema.parse(req.body);
+      const keyframe = await storage.updateKeyframe(req.params.id, updates);
+      res.json(keyframe);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid data", errors: error.errors });
+      }
+      if (error instanceof ValidationError) {
+        return res.status(400).json({ message: error.message, violations: error.violations });
+      }
+      res.status(500).json({ message: "Failed to update keyframe" });
+    }
+  });
+
+  app.delete("/api/keyframes/:id", requireAuth, async (req, res) => {
+    try {
+      const { authorized } = await checkVideoEditorAccess(req, req.params.id, 'keyframe');
+      if (!authorized) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteKeyframe(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      res.status(500).json({ message: "Failed to delete keyframe" });
     }
   });
 

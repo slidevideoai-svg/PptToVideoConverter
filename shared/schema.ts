@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, integer, json, boolean } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, integer, json, boolean, decimal, real } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
@@ -154,6 +154,245 @@ export const exportConfigs = pgTable("export_configs", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
+// ========= VIDEO EDITOR SCENE GRAPH SCHEMA =========
+
+// Timeline Schema - Main timeline configuration for video projects
+export const timelines = pgTable("timelines", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  projectId: varchar("project_id").references(() => projects.id),
+  fps: integer("fps").notNull().default(30), // frames per second
+  duration: integer("duration").notNull().default(60), // total duration in seconds
+  totalFrames: integer("total_frames").notNull(), // calculated total frames
+  width: integer("width").notNull().default(1920), // canvas width
+  height: integer("height").notNull().default(1080), // canvas height
+  backgroundColor: text("background_color").default("#000000"),
+  snapToGrid: boolean("snap_to_grid").default(true),
+  gridSize: integer("grid_size").default(10),
+  playhead: integer("playhead").default(0), // current playhead position in frames
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Scenes Schema - Individual scenes within a timeline
+export const scenes = pgTable("scenes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  timelineId: varchar("timeline_id").references(() => timelines.id),
+  name: text("name").notNull(),
+  description: text("description"),
+  sceneNumber: integer("scene_number").notNull(),
+  startFrame: integer("start_frame").notNull().default(0),
+  endFrame: integer("end_frame").notNull(),
+  duration: integer("duration").notNull(), // duration in frames
+  isVisible: boolean("is_visible").default(true),
+  isLocked: boolean("is_locked").default(false),
+  thumbnailUrl: text("thumbnail_url"),
+  metadata: json("metadata").$type<Record<string, any>>(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Layers Schema - Hierarchical layers for organizing elements
+export const layers = pgTable("layers", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  sceneId: varchar("scene_id").references(() => scenes.id),
+  parentLayerId: varchar("parent_layer_id").references(() => layers.id), // for nested layers
+  name: text("name").notNull(),
+  layerType: text("layer_type").notNull(), // group, video, audio, text, image, shape, effect
+  layerNumber: integer("layer_number").notNull(), // stacking order
+  zIndex: integer("z_index").default(0),
+  isVisible: boolean("is_visible").default(true),
+  isLocked: boolean("is_locked").default(false),
+  isMuted: boolean("is_muted").default(false), // for audio layers
+  opacity: real("opacity").default(1.0), // 0.0 to 1.0
+  blendMode: text("blend_mode").default("normal"), // normal, multiply, screen, overlay, etc.
+  transform: json("transform").$type<{
+    x: number;
+    y: number;
+    scaleX: number;
+    scaleY: number;
+    rotation: number;
+    skewX: number;
+    skewY: number;
+  }>().default({
+    x: 0,
+    y: 0,
+    scaleX: 1,
+    scaleY: 1,
+    rotation: 0,
+    skewX: 0,
+    skewY: 0
+  }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Visual Elements Schema - Individual visual elements in layers
+export const visualElements = pgTable("visual_elements", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  layerId: varchar("layer_id").references(() => layers.id),
+  elementType: text("element_type").notNull(), // text, image, shape, video, effect, mask
+  name: text("name").notNull(),
+  startFrame: integer("start_frame").notNull().default(0),
+  endFrame: integer("end_frame").notNull(),
+  duration: integer("duration").notNull(), // duration in frames
+  
+  // Content configuration based on element type
+  content: json("content").$type<{
+    // For text elements
+    text?: string;
+    fontFamily?: string;
+    fontSize?: number;
+    fontWeight?: string;
+    fontStyle?: string;
+    textAlign?: string;
+    lineHeight?: number;
+    letterSpacing?: number;
+    
+    // For image/video elements
+    sourceUrl?: string;
+    sourceType?: string; // image, video, upload
+    cropRect?: { x: number; y: number; width: number; height: number };
+    
+    // For shape elements
+    shapeType?: string; // rectangle, circle, polygon, path
+    points?: Array<{ x: number; y: number }>;
+    
+    // For effect elements
+    effectType?: string;
+    effectParams?: Record<string, any>;
+  }>(),
+  
+  // Visual properties (animatable)
+  style: json("style").$type<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    opacity: number;
+    rotation: number;
+    scaleX: number;
+    scaleY: number;
+    skewX: number;
+    skewY: number;
+    
+    // Color and appearance
+    fill?: string;
+    stroke?: string;
+    strokeWidth?: number;
+    borderRadius?: number;
+    
+    // Shadow and effects
+    shadowColor?: string;
+    shadowBlur?: number;
+    shadowOffsetX?: number;
+    shadowOffsetY?: number;
+    
+    // Filters
+    blur?: number;
+    brightness?: number;
+    contrast?: number;
+    saturation?: number;
+    hue?: number;
+  }>(),
+  
+  isVisible: boolean("is_visible").default(true),
+  isLocked: boolean("is_locked").default(false),
+  zIndex: integer("z_index").default(0),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Audio Tracks Schema - Multiple audio tracks for music, narration, effects
+export const audioTracks = pgTable("audio_tracks", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  sceneId: varchar("scene_id").references(() => scenes.id),
+  name: text("name").notNull(),
+  trackType: text("track_type").notNull(), // music, narration, sfx, ambient
+  trackNumber: integer("track_number").notNull(), // track order
+  
+  sourceUrl: text("source_url").notNull(),
+  sourceType: text("source_type").notNull(), // upload, library, tts
+  duration: integer("duration").notNull(), // duration in frames
+  
+  startFrame: integer("start_frame").notNull().default(0),
+  endFrame: integer("end_frame").notNull(),
+  
+  // Audio properties (animatable)
+  volume: real("volume").default(1.0), // 0.0 to 1.0
+  pan: real("pan").default(0.0), // -1.0 (left) to 1.0 (right)
+  pitch: real("pitch").default(1.0), // playback speed multiplier
+  
+  // Effects and filters
+  effects: json("effects").$type<Array<{
+    type: string;
+    params: Record<string, any>;
+  }>>().default([]),
+  
+  // Fade configuration
+  fadeIn: integer("fade_in").default(0), // fade in duration in frames
+  fadeOut: integer("fade_out").default(0), // fade out duration in frames
+  
+  isVisible: boolean("is_visible").default(true),
+  isLocked: boolean("is_locked").default(false),
+  isMuted: boolean("is_muted").default(false),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Keyframes Schema - Animation keyframes for all animatable properties
+export const keyframes = pgTable("keyframes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  
+  // Reference to element (visual or audio)
+  visualElementId: varchar("visual_element_id").references(() => visualElements.id),
+  audioTrackId: varchar("audio_track_id").references(() => audioTracks.id),
+  layerId: varchar("layer_id").references(() => layers.id), // for layer-level animations
+  
+  frame: integer("frame").notNull(), // frame number when this keyframe occurs
+  property: text("property").notNull(), // property being animated (x, y, opacity, etc.)
+  value: json("value").notNull(), // the value at this keyframe (can be number, string, object)
+  
+  // Animation curve configuration
+  easing: text("easing").default("linear"), // linear, ease-in, ease-out, ease-in-out, cubic-bezier
+  tension: real("tension").default(0.0), // for spline interpolation
+  bias: real("bias").default(0.0), // for spline interpolation
+  continuity: real("continuity").default(0.0), // for spline interpolation
+  
+  // Bezier control points for custom curves
+  controlPointIn: json("control_point_in").$type<{ x: number; y: number }>(),
+  controlPointOut: json("control_point_out").$type<{ x: number; y: number }>(),
+  
+  // Metadata
+  isSelected: boolean("is_selected").default(false),
+  metadata: json("metadata").$type<Record<string, any>>(),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Animation Curves Schema - Predefined animation curves and presets
+export const animationCurves = pgTable("animation_curves", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  curveType: text("curve_type").notNull(), // bezier, spring, bounce, elastic
+  
+  // Curve definition
+  curveData: json("curve_data").$type<{
+    points: Array<{ x: number; y: number }>;
+    controlPoints?: Array<{ x: number; y: number }>;
+    parameters?: Record<string, number>;
+  }>(),
+  
+  isBuiltIn: boolean("is_built_in").default(false),
+  createdById: varchar("created_by_id").references(() => users.id),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
 // Relations
 export const usersRelations = relations(users, ({ many }) => ({
   projects: many(projects),
@@ -161,6 +400,7 @@ export const usersRelations = relations(users, ({ many }) => ({
   templates: many(templates),
   collaborations: many(collaborations),
   notifications: many(notifications),
+  animationCurves: many(animationCurves),
 }));
 
 export const projectsRelations = relations(projects, ({ one, many }) => ({
@@ -169,9 +409,80 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
     references: [users.id],
   }),
   slides: many(slides),
+  timelines: many(timelines),
   collaborations: many(collaborations),
   notifications: many(notifications),
   exportConfigs: many(exportConfigs),
+}));
+
+// New Video Editor Relations
+export const timelinesRelations = relations(timelines, ({ one, many }) => ({
+  project: one(projects, {
+    fields: [timelines.projectId],
+    references: [projects.id],
+  }),
+  scenes: many(scenes),
+}));
+
+export const scenesRelations = relations(scenes, ({ one, many }) => ({
+  timeline: one(timelines, {
+    fields: [scenes.timelineId],
+    references: [timelines.id],
+  }),
+  layers: many(layers),
+  audioTracks: many(audioTracks),
+}));
+
+export const layersRelations = relations(layers, ({ one, many }) => ({
+  scene: one(scenes, {
+    fields: [layers.sceneId],
+    references: [scenes.id],
+  }),
+  parentLayer: one(layers, {
+    fields: [layers.parentLayerId],
+    references: [layers.id],
+  }),
+  childLayers: many(layers),
+  visualElements: many(visualElements),
+  keyframes: many(keyframes),
+}));
+
+export const visualElementsRelations = relations(visualElements, ({ one, many }) => ({
+  layer: one(layers, {
+    fields: [visualElements.layerId],
+    references: [layers.id],
+  }),
+  keyframes: many(keyframes),
+}));
+
+export const audioTracksRelations = relations(audioTracks, ({ one, many }) => ({
+  scene: one(scenes, {
+    fields: [audioTracks.sceneId],
+    references: [scenes.id],
+  }),
+  keyframes: many(keyframes),
+}));
+
+export const keyframesRelations = relations(keyframes, ({ one }) => ({
+  visualElement: one(visualElements, {
+    fields: [keyframes.visualElementId],
+    references: [visualElements.id],
+  }),
+  audioTrack: one(audioTracks, {
+    fields: [keyframes.audioTrackId],
+    references: [audioTracks.id],
+  }),
+  layer: one(layers, {
+    fields: [keyframes.layerId],
+    references: [layers.id],
+  }),
+}));
+
+export const animationCurvesRelations = relations(animationCurves, ({ one }) => ({
+  createdBy: one(users, {
+    fields: [animationCurves.createdById],
+    references: [users.id],
+  }),
 }));
 
 export const slidesRelations = relations(slides, ({ one, many }) => ({
@@ -290,7 +601,204 @@ export const insertExportConfigSchema = createInsertSchema(exportConfigs).pick({
   customSettings: true,
 });
 
-// Type exports
+// ========= VIDEO EDITOR ZOD SCHEMAS =========
+
+// Timeline schemas
+export const insertTimelineSchema = createInsertSchema(timelines).pick({
+  fps: true,
+  duration: true,
+  totalFrames: true,
+  width: true,
+  height: true,
+  backgroundColor: true,
+  snapToGrid: true,
+  gridSize: true,
+  playhead: true,
+});
+
+export const updateTimelineSchema = createInsertSchema(timelines).pick({
+  fps: true,
+  duration: true,
+  totalFrames: true,
+  width: true,
+  height: true,
+  backgroundColor: true,
+  snapToGrid: true,
+  gridSize: true,
+  playhead: true,
+}).partial();
+
+// Scene schemas
+export const insertSceneSchema = createInsertSchema(scenes).pick({
+  name: true,
+  description: true,
+  sceneNumber: true,
+  startFrame: true,
+  endFrame: true,
+  duration: true,
+  isVisible: true,
+  isLocked: true,
+  thumbnailUrl: true,
+  metadata: true,
+});
+
+export const updateSceneSchema = createInsertSchema(scenes).pick({
+  name: true,
+  description: true,
+  sceneNumber: true,
+  startFrame: true,
+  endFrame: true,
+  duration: true,
+  isVisible: true,
+  isLocked: true,
+  thumbnailUrl: true,
+  metadata: true,
+}).partial();
+
+// Layer schemas
+export const insertLayerSchema = createInsertSchema(layers).pick({
+  parentLayerId: true,
+  name: true,
+  layerType: true,
+  layerNumber: true,
+  zIndex: true,
+  isVisible: true,
+  isLocked: true,
+  isMuted: true,
+  opacity: true,
+  blendMode: true,
+  transform: true,
+});
+
+export const updateLayerSchema = createInsertSchema(layers).pick({
+  parentLayerId: true,
+  name: true,
+  layerType: true,
+  layerNumber: true,
+  zIndex: true,
+  isVisible: true,
+  isLocked: true,
+  isMuted: true,
+  opacity: true,
+  blendMode: true,
+  transform: true,
+}).partial();
+
+// Visual Element schemas
+export const insertVisualElementSchema = createInsertSchema(visualElements).pick({
+  elementType: true,
+  name: true,
+  startFrame: true,
+  endFrame: true,
+  duration: true,
+  content: true,
+  style: true,
+  isVisible: true,
+  isLocked: true,
+  zIndex: true,
+});
+
+export const updateVisualElementSchema = createInsertSchema(visualElements).pick({
+  elementType: true,
+  name: true,
+  startFrame: true,
+  endFrame: true,
+  duration: true,
+  content: true,
+  style: true,
+  isVisible: true,
+  isLocked: true,
+  zIndex: true,
+}).partial();
+
+// Audio Track schemas
+export const insertAudioTrackSchema = createInsertSchema(audioTracks).pick({
+  name: true,
+  trackType: true,
+  trackNumber: true,
+  sourceUrl: true,
+  sourceType: true,
+  duration: true,
+  startFrame: true,
+  endFrame: true,
+  volume: true,
+  pan: true,
+  pitch: true,
+  effects: true,
+  fadeIn: true,
+  fadeOut: true,
+  isVisible: true,
+  isLocked: true,
+  isMuted: true,
+});
+
+export const updateAudioTrackSchema = createInsertSchema(audioTracks).pick({
+  name: true,
+  trackType: true,
+  trackNumber: true,
+  sourceUrl: true,
+  sourceType: true,
+  duration: true,
+  startFrame: true,
+  endFrame: true,
+  volume: true,
+  pan: true,
+  pitch: true,
+  effects: true,
+  fadeIn: true,
+  fadeOut: true,
+  isVisible: true,
+  isLocked: true,
+  isMuted: true,
+}).partial();
+
+// Keyframe schemas
+export const insertKeyframeSchema = createInsertSchema(keyframes).pick({
+  frame: true,
+  property: true,
+  value: true,
+  easing: true,
+  tension: true,
+  bias: true,
+  continuity: true,
+  controlPointIn: true,
+  controlPointOut: true,
+  isSelected: true,
+  metadata: true,
+});
+
+export const updateKeyframeSchema = createInsertSchema(keyframes).pick({
+  frame: true,
+  property: true,
+  value: true,
+  easing: true,
+  tension: true,
+  bias: true,
+  continuity: true,
+  controlPointIn: true,
+  controlPointOut: true,
+  isSelected: true,
+  metadata: true,
+}).partial();
+
+// Animation Curve schemas
+export const insertAnimationCurveSchema = createInsertSchema(animationCurves).pick({
+  name: true,
+  description: true,
+  curveType: true,
+  curveData: true,
+  isBuiltIn: true,
+});
+
+export const updateAnimationCurveSchema = createInsertSchema(animationCurves).pick({
+  name: true,
+  description: true,
+  curveType: true,
+  curveData: true,
+  isBuiltIn: true,
+}).partial();
+
+// Type exports - Legacy
 export type Slide = typeof slides.$inferSelect;
 export type InsertSlide = z.infer<typeof insertSlideSchema>;
 export type SlideElement = typeof slideElements.$inferSelect;
@@ -301,3 +809,32 @@ export type Notification = typeof notifications.$inferSelect;
 export type InsertNotification = z.infer<typeof insertNotificationSchema>;
 export type ExportConfig = typeof exportConfigs.$inferSelect;
 export type InsertExportConfig = z.infer<typeof insertExportConfigSchema>;
+
+// Type exports - Video Editor
+export type Timeline = typeof timelines.$inferSelect;
+export type InsertTimeline = z.infer<typeof insertTimelineSchema>;
+export type UpdateTimeline = z.infer<typeof updateTimelineSchema>;
+
+export type Scene = typeof scenes.$inferSelect;
+export type InsertScene = z.infer<typeof insertSceneSchema>;
+export type UpdateScene = z.infer<typeof updateSceneSchema>;
+
+export type Layer = typeof layers.$inferSelect;
+export type InsertLayer = z.infer<typeof insertLayerSchema>;
+export type UpdateLayer = z.infer<typeof updateLayerSchema>;
+
+export type VisualElement = typeof visualElements.$inferSelect;
+export type InsertVisualElement = z.infer<typeof insertVisualElementSchema>;
+export type UpdateVisualElement = z.infer<typeof updateVisualElementSchema>;
+
+export type AudioTrack = typeof audioTracks.$inferSelect;
+export type InsertAudioTrack = z.infer<typeof insertAudioTrackSchema>;
+export type UpdateAudioTrack = z.infer<typeof updateAudioTrackSchema>;
+
+export type Keyframe = typeof keyframes.$inferSelect;
+export type InsertKeyframe = z.infer<typeof insertKeyframeSchema>;
+export type UpdateKeyframe = z.infer<typeof updateKeyframeSchema>;
+
+export type AnimationCurve = typeof animationCurves.$inferSelect;
+export type InsertAnimationCurve = z.infer<typeof insertAnimationCurveSchema>;
+export type UpdateAnimationCurve = z.infer<typeof updateAnimationCurveSchema>;

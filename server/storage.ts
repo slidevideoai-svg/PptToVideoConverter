@@ -1,5 +1,5 @@
-import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig } from "@shared/schema";
-import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs } from "@shared/schema";
+import { type User, type InsertUser, type Project, type InsertProject, type UpdateProject, type ApiConfig, type InsertApiConfig, type Template, type InsertTemplate, type Slide, type InsertSlide, type SlideElement, type InsertSlideElement, type Collaboration, type InsertCollaboration, type Notification, type InsertNotification, type ExportConfig, type InsertExportConfig, type Timeline, type InsertTimeline, type UpdateTimeline, type Scene, type InsertScene, type UpdateScene, type Layer, type InsertLayer, type UpdateLayer, type VisualElement, type InsertVisualElement, type UpdateVisualElement, type AudioTrack, type InsertAudioTrack, type UpdateAudioTrack, type Keyframe, type InsertKeyframe, type UpdateKeyframe, type AnimationCurve, type InsertAnimationCurve, type UpdateAnimationCurve } from "@shared/schema";
+import { users, projects, apiConfigs, templates, slides, slideElements, collaborations, notifications, exportConfigs, timelines, scenes, layers, visualElements, audioTracks, keyframes, animationCurves } from "@shared/schema";
 import { db } from "./db";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -65,11 +65,214 @@ export interface IStorage {
   createExportConfig(config: InsertExportConfig & { projectId: string }): Promise<ExportConfig>;
   updateExportConfig(id: string, updates: Partial<InsertExportConfig & { status: string; outputUrl: string; fileSize: number }>): Promise<ExportConfig | undefined>;
   deleteExportConfig(id: string): Promise<boolean>;
+
+  // ========= VIDEO EDITOR OPERATIONS =========
+
+  // Timeline operations
+  getTimeline(id: string): Promise<Timeline | undefined>;
+  getTimelinesByProjectId(projectId: string): Promise<Timeline[]>;
+  createTimeline(timeline: InsertTimeline & { projectId: string }): Promise<Timeline>;
+  updateTimeline(id: string, updates: UpdateTimeline): Promise<Timeline | undefined>;
+  deleteTimeline(id: string): Promise<boolean>;
+
+  // Scene operations
+  getScene(id: string): Promise<Scene | undefined>;
+  getScenesByTimelineId(timelineId: string): Promise<Scene[]>;
+  createScene(scene: InsertScene & { timelineId: string }): Promise<Scene>;
+  updateScene(id: string, updates: UpdateScene): Promise<Scene | undefined>;
+  deleteScene(id: string): Promise<boolean>;
+
+  // Layer operations
+  getLayer(id: string): Promise<Layer | undefined>;
+  getLayersBySceneId(sceneId: string): Promise<Layer[]>;
+  getLayersByParentId(parentLayerId: string): Promise<Layer[]>;
+  createLayer(layer: InsertLayer & { sceneId: string }): Promise<Layer>;
+  updateLayer(id: string, updates: UpdateLayer): Promise<Layer | undefined>;
+  deleteLayer(id: string): Promise<boolean>;
+
+  // Visual Element operations
+  getVisualElement(id: string): Promise<VisualElement | undefined>;
+  getVisualElementsByLayerId(layerId: string): Promise<VisualElement[]>;
+  getVisualElementsBySceneId(sceneId: string): Promise<VisualElement[]>;
+  createVisualElement(element: InsertVisualElement & { layerId: string }): Promise<VisualElement>;
+  updateVisualElement(id: string, updates: UpdateVisualElement): Promise<VisualElement | undefined>;
+  deleteVisualElement(id: string): Promise<boolean>;
+
+  // Audio Track operations
+  getAudioTrack(id: string): Promise<AudioTrack | undefined>;
+  getAudioTracksBySceneId(sceneId: string): Promise<AudioTrack[]>;
+  createAudioTrack(track: InsertAudioTrack & { sceneId: string }): Promise<AudioTrack>;
+  updateAudioTrack(id: string, updates: UpdateAudioTrack): Promise<AudioTrack | undefined>;
+  deleteAudioTrack(id: string): Promise<boolean>;
+
+  // Keyframe operations
+  getKeyframe(id: string): Promise<Keyframe | undefined>;
+  getKeyframesByVisualElementId(visualElementId: string): Promise<Keyframe[]>;
+  getKeyframesByAudioTrackId(audioTrackId: string): Promise<Keyframe[]>;
+  getKeyframesByLayerId(layerId: string): Promise<Keyframe[]>;
+  getKeyframesByProperty(elementId: string, property: string): Promise<Keyframe[]>;
+  createKeyframe(keyframe: InsertKeyframe & { visualElementId?: string; audioTrackId?: string; layerId?: string }): Promise<Keyframe>;
+  updateKeyframe(id: string, updates: UpdateKeyframe): Promise<Keyframe | undefined>;
+  deleteKeyframe(id: string): Promise<boolean>;
+  deleteKeyframesByElement(elementId: string, elementType: 'visual' | 'audio' | 'layer'): Promise<boolean>;
+
+  // Animation Curve operations
+  getAnimationCurve(id: string): Promise<AnimationCurve | undefined>;
+  getAnimationCurves(): Promise<AnimationCurve[]>;
+  getAnimationCurvesByUserId(userId: string): Promise<AnimationCurve[]>;
+  createAnimationCurve(curve: InsertAnimationCurve & { createdById: string }): Promise<AnimationCurve>;
+  updateAnimationCurve(id: string, updates: UpdateAnimationCurve): Promise<AnimationCurve | undefined>;
+  deleteAnimationCurve(id: string): Promise<boolean>;
 }
 
 // Legacy MemStorage removed - using DatabaseStorage now
 
+// Validation errors for better error handling
+export class ValidationError extends Error {
+  constructor(message: string, public violations: string[]) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
+// Authorization helper - resolves project ownership for any resource
+async function resolveProjectOwnership(resourceId: string, resourceType: string): Promise<string | null> {
+  try {
+    let projectId: string | null = null;
+    
+    switch (resourceType) {
+      case 'project':
+        projectId = resourceId;
+        break;
+      case 'timeline':
+        const timeline = await db.select().from(timelines).where(eq(timelines.id, resourceId));
+        projectId = timeline[0]?.projectId || null;
+        break;
+      case 'scene':
+        const scene = await db.select({
+          projectId: timelines.projectId
+        }).from(scenes)
+        .leftJoin(timelines, eq(scenes.timelineId, timelines.id))
+        .where(eq(scenes.id, resourceId));
+        projectId = scene[0]?.projectId || null;
+        break;
+      case 'layer':
+        const layer = await db.select({
+          projectId: timelines.projectId
+        }).from(layers)
+        .leftJoin(scenes, eq(layers.sceneId, scenes.id))
+        .leftJoin(timelines, eq(scenes.timelineId, timelines.id))
+        .where(eq(layers.id, resourceId));
+        projectId = layer[0]?.projectId || null;
+        break;
+      case 'visual_element':
+        const visualElement = await db.select({
+          projectId: timelines.projectId
+        }).from(visualElements)
+        .leftJoin(layers, eq(visualElements.layerId, layers.id))
+        .leftJoin(scenes, eq(layers.sceneId, scenes.id))
+        .leftJoin(timelines, eq(scenes.timelineId, timelines.id))
+        .where(eq(visualElements.id, resourceId));
+        projectId = visualElement[0]?.projectId || null;
+        break;
+      case 'audio_track':
+        const audioTrack = await db.select({
+          projectId: timelines.projectId
+        }).from(audioTracks)
+        .leftJoin(scenes, eq(audioTracks.sceneId, scenes.id))
+        .leftJoin(timelines, eq(scenes.timelineId, timelines.id))
+        .where(eq(audioTracks.id, resourceId));
+        projectId = audioTrack[0]?.projectId || null;
+        break;
+      case 'keyframe':
+        const keyframe = await db.select({
+          projectId: timelines.projectId
+        }).from(keyframes)
+        .leftJoin(visualElements, eq(keyframes.visualElementId, visualElements.id))
+        .leftJoin(audioTracks, eq(keyframes.audioTrackId, audioTracks.id))
+        .leftJoin(layers, sql`${keyframes.layerId} = ${layers.id} OR ${visualElements.layerId} = ${layers.id}`)
+        .leftJoin(scenes, sql`${audioTracks.sceneId} = ${scenes.id} OR ${layers.sceneId} = ${scenes.id}`)
+        .leftJoin(timelines, eq(scenes.timelineId, timelines.id))
+        .where(eq(keyframes.id, resourceId));
+        projectId = keyframe[0]?.projectId || null;
+        break;
+      default:
+        return null;
+    }
+    
+    return projectId;
+  } catch (error) {
+    console.error(`Error resolving project ownership for ${resourceType} ${resourceId}:`, error);
+    return null;
+  }
+}
+
+// Validation helper functions
+function validateTimelineInvariants(data: any): string[] {
+  const violations: string[] = [];
+  
+  if (data.fps && data.duration && data.totalFrames) {
+    const expectedFrames = Math.ceil(data.fps * data.duration);
+    if (data.totalFrames !== expectedFrames) {
+      violations.push(`Invalid timeline frames: totalFrames (${data.totalFrames}) must equal fps * duration (${expectedFrames})`);
+    }
+  }
+  
+  if (data.fps && data.fps <= 0) {
+    violations.push(`Invalid fps: must be greater than 0 (got ${data.fps})`);
+  }
+  
+  if (data.duration && data.duration <= 0) {
+    violations.push(`Invalid duration: must be greater than 0 (got ${data.duration})`);
+  }
+  
+  return violations;
+}
+
+function validateFrameRange(data: any, parentBounds?: { startFrame?: number; endFrame?: number }): string[] {
+  const violations: string[] = [];
+  
+  if (data.startFrame !== undefined && data.endFrame !== undefined) {
+    if (data.endFrame <= data.startFrame) {
+      violations.push(`Invalid frame range: endFrame (${data.endFrame}) must be greater than startFrame (${data.startFrame})`);
+    }
+    
+    if (data.duration !== undefined) {
+      const expectedDuration = data.endFrame - data.startFrame;
+      if (data.duration !== expectedDuration) {
+        violations.push(`Invalid duration: duration (${data.duration}) must equal endFrame - startFrame (${expectedDuration})`);
+      }
+    }
+  }
+  
+  if (parentBounds) {
+    if (data.startFrame !== undefined && parentBounds.startFrame !== undefined && data.startFrame < parentBounds.startFrame) {
+      violations.push(`Element startFrame (${data.startFrame}) cannot be before parent startFrame (${parentBounds.startFrame})`);
+    }
+    
+    if (data.endFrame !== undefined && parentBounds.endFrame !== undefined && data.endFrame > parentBounds.endFrame) {
+      violations.push(`Element endFrame (${data.endFrame}) cannot exceed parent endFrame (${parentBounds.endFrame})`);
+    }
+  }
+  
+  return violations;
+}
+
 export class DatabaseStorage implements IStorage {
+  
+  // Authorization check helper
+  async checkProjectAccess(projectId: string, userId: string): Promise<boolean> {
+    const project = await this.getProject(projectId);
+    if (!project) return false;
+    
+    // Check if user owns the project
+    if (project.userId === userId) return true;
+    
+    // Check if user is a collaborator
+    const collaborations = await this.getCollaborationsByProjectId(projectId);
+    return collaborations.some(c => c.userId === userId);
+  }
+
   // User operations
   async getUser(id: string): Promise<User | undefined> {
     const [user] = await db.select().from(users).where(eq(users.id, id));
@@ -259,24 +462,25 @@ export class DatabaseStorage implements IStorage {
 
   // Notification operations
   async getNotificationsByUserId(userId: string, options?: { limit?: number; offset?: number; unreadOnly?: boolean }): Promise<Notification[]> {
-    let query = db.select().from(notifications).where(eq(notifications.userId, userId));
+    const whereConditions = [eq(notifications.userId, userId)];
     
     if (options?.unreadOnly) {
-      query = query.where(eq(notifications.isRead, false));
+      whereConditions.push(eq(notifications.isRead, false));
     }
     
-    // Order by creation date descending (newest first)
-    query = query.orderBy(desc(notifications.createdAt));
+    const baseQuery = db.select().from(notifications)
+      .where(and(...whereConditions))
+      .orderBy(desc(notifications.createdAt));
     
-    if (options?.limit) {
-      query = query.limit(options.limit);
+    if (options?.limit && options?.offset) {
+      return await baseQuery.limit(options.limit).offset(options.offset);
+    } else if (options?.limit) {
+      return await baseQuery.limit(options.limit);
+    } else if (options?.offset) {
+      return await baseQuery.offset(options.offset);
     }
     
-    if (options?.offset) {
-      query = query.offset(options.offset);
-    }
-    
-    return await query;
+    return await baseQuery;
   }
 
   async getUnreadNotificationCount(userId: string): Promise<number> {
@@ -365,6 +569,657 @@ export class DatabaseStorage implements IStorage {
 
   async deleteExportConfig(id: string): Promise<boolean> {
     const result = await db.delete(exportConfigs).where(eq(exportConfigs.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  // ========= VIDEO EDITOR IMPLEMENTATIONS =========
+
+  // Timeline operations
+  async getTimeline(id: string): Promise<Timeline | undefined> {
+    const [timeline] = await db.select().from(timelines).where(eq(timelines.id, id));
+    return timeline || undefined;
+  }
+
+  async getTimelinesByProjectId(projectId: string): Promise<Timeline[]> {
+    return await db.select().from(timelines).where(eq(timelines.projectId, projectId));
+  }
+
+  async createTimeline(timelineData: InsertTimeline & { projectId: string }): Promise<Timeline> {
+    // Validate timeline invariants
+    const violations = validateTimelineInvariants(timelineData);
+    if (violations.length > 0) {
+      throw new ValidationError('Timeline validation failed', violations);
+    }
+    
+    const [timeline] = await db.insert(timelines).values(timelineData).returning();
+    return timeline;
+  }
+
+  async updateTimeline(id: string, updates: UpdateTimeline): Promise<Timeline | undefined> {
+    // Get current timeline data for validation
+    const current = await this.getTimeline(id);
+    if (!current) return undefined;
+    
+    // Merge current data with updates for validation
+    const mergedData = { ...current, ...updates };
+    const violations = validateTimelineInvariants(mergedData);
+    if (violations.length > 0) {
+      throw new ValidationError('Timeline validation failed', violations);
+    }
+    
+    const [timeline] = await db.update(timelines)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(timelines.id, id))
+      .returning();
+    return timeline || undefined;
+  }
+
+  async deleteTimeline(id: string): Promise<boolean> {
+    return await db.transaction(async (tx) => {
+      // Get all scenes for this timeline
+      const scenesInTimeline = await tx.select().from(scenes).where(eq(scenes.timelineId, id));
+      
+      // Delete cascading data for each scene
+      for (const scene of scenesInTimeline) {
+        // Get all layers for this scene
+        const layersInScene = await tx.select().from(layers).where(eq(layers.sceneId, scene.id));
+        
+        // Delete keyframes for all layers and their visual elements
+        for (const layer of layersInScene) {
+          // Delete layer keyframes
+          await tx.delete(keyframes).where(eq(keyframes.layerId, layer.id));
+          
+          // Get visual elements for this layer
+          const elements = await tx.select().from(visualElements).where(eq(visualElements.layerId, layer.id));
+          for (const element of elements) {
+            // Delete element keyframes
+            await tx.delete(keyframes).where(eq(keyframes.visualElementId, element.id));
+          }
+          
+          // Delete visual elements
+          await tx.delete(visualElements).where(eq(visualElements.layerId, layer.id));
+        }
+        
+        // Delete layers
+        await tx.delete(layers).where(eq(layers.sceneId, scene.id));
+        
+        // Get audio tracks for this scene and delete their keyframes
+        const audioTracksInScene = await tx.select().from(audioTracks).where(eq(audioTracks.sceneId, scene.id));
+        for (const track of audioTracksInScene) {
+          await tx.delete(keyframes).where(eq(keyframes.audioTrackId, track.id));
+        }
+        
+        // Delete audio tracks
+        await tx.delete(audioTracks).where(eq(audioTracks.sceneId, scene.id));
+      }
+      
+      // Delete scenes
+      await tx.delete(scenes).where(eq(scenes.timelineId, id));
+      
+      // Finally delete the timeline
+      const result = await tx.delete(timelines).where(eq(timelines.id, id));
+      return (result.rowCount ?? 0) > 0;
+    });
+  }
+
+  // Scene operations
+  async getScene(id: string): Promise<Scene | undefined> {
+    const [scene] = await db.select().from(scenes).where(eq(scenes.id, id));
+    return scene || undefined;
+  }
+
+  async getScenesByTimelineId(timelineId: string): Promise<Scene[]> {
+    return await db.select().from(scenes)
+      .where(eq(scenes.timelineId, timelineId))
+      .orderBy(scenes.sceneNumber);
+  }
+
+  async createScene(sceneData: InsertScene & { timelineId: string }): Promise<Scene> {
+    // Get timeline bounds for validation
+    const timeline = await this.getTimeline(sceneData.timelineId);
+    if (!timeline) {
+      throw new ValidationError('Timeline not found', ['Invalid timelineId']);
+    }
+    
+    const timelineBounds = {
+      startFrame: 0,
+      endFrame: timeline.totalFrames || 0
+    };
+    
+    // Validate frame ranges against timeline
+    const violations = validateFrameRange(sceneData, timelineBounds);
+    if (violations.length > 0) {
+      throw new ValidationError('Scene validation failed', violations);
+    }
+    
+    const [scene] = await db.insert(scenes).values(sceneData).returning();
+    return scene;
+  }
+
+  async updateScene(id: string, updates: UpdateScene): Promise<Scene | undefined> {
+    // Get current scene and its timeline for validation
+    const current = await this.getScene(id);
+    if (!current) return undefined;
+    
+    const timeline = await this.getTimeline(current.timelineId!);
+    if (!timeline) return undefined;
+    
+    const timelineBounds = {
+      startFrame: 0,
+      endFrame: timeline.totalFrames || 0
+    };
+    
+    // Merge current data with updates for validation
+    const mergedData = { ...current, ...updates };
+    const violations = validateFrameRange(mergedData, timelineBounds);
+    if (violations.length > 0) {
+      throw new ValidationError('Scene validation failed', violations);
+    }
+    
+    const [scene] = await db.update(scenes)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(scenes.id, id))
+      .returning();
+    return scene || undefined;
+  }
+
+  async deleteScene(id: string): Promise<boolean> {
+    return await db.transaction(async (tx) => {
+      // Get all layers for this scene
+      const layersInScene = await tx.select().from(layers).where(eq(layers.sceneId, id));
+      
+      // Delete keyframes for all layers and their visual elements
+      for (const layer of layersInScene) {
+        // Delete layer keyframes
+        await tx.delete(keyframes).where(eq(keyframes.layerId, layer.id));
+        
+        // Get visual elements for this layer
+        const elements = await tx.select().from(visualElements).where(eq(visualElements.layerId, layer.id));
+        for (const element of elements) {
+          // Delete element keyframes
+          await tx.delete(keyframes).where(eq(keyframes.visualElementId, element.id));
+        }
+        
+        // Delete visual elements
+        await tx.delete(visualElements).where(eq(visualElements.layerId, layer.id));
+      }
+      
+      // Delete layers
+      await tx.delete(layers).where(eq(layers.sceneId, id));
+      
+      // Get audio tracks for this scene and delete their keyframes
+      const audioTracksInScene = await tx.select().from(audioTracks).where(eq(audioTracks.sceneId, id));
+      for (const track of audioTracksInScene) {
+        await tx.delete(keyframes).where(eq(keyframes.audioTrackId, track.id));
+      }
+      
+      // Delete audio tracks
+      await tx.delete(audioTracks).where(eq(audioTracks.sceneId, id));
+      
+      // Finally delete the scene
+      const result = await tx.delete(scenes).where(eq(scenes.id, id));
+      return (result.rowCount ?? 0) > 0;
+    });
+  }
+
+  // Layer operations
+  async getLayer(id: string): Promise<Layer | undefined> {
+    const result = await db.select().from(layers).where(eq(layers.id, id));
+    return result[0] as Layer | undefined;
+  }
+
+  async getLayersBySceneId(sceneId: string): Promise<Layer[]> {
+    const result = await db.select().from(layers)
+      .where(eq(layers.sceneId, sceneId))
+      .orderBy(layers.layerNumber);
+    return result as Layer[];
+  }
+
+  async getLayersByParentId(parentLayerId: string): Promise<Layer[]> {
+    const result = await db.select().from(layers)
+      .where(eq(layers.parentLayerId, parentLayerId))
+      .orderBy(layers.layerNumber);
+    return result as Layer[];
+  }
+
+  async createLayer(layerData: InsertLayer & { sceneId: string }): Promise<Layer> {
+    // Validate parent layer if specified
+    if ((layerData as any).parentLayerId) {
+      const parentLayer = await this.getLayer((layerData as any).parentLayerId);
+      if (!parentLayer) {
+        throw new ValidationError('Parent layer not found', ['Invalid parentLayerId']);
+      }
+      
+      // Parent layer must be in the same scene
+      if (parentLayer.sceneId !== layerData.sceneId) {
+        throw new ValidationError('Parent layer must be in the same scene', ['Invalid parent-child relationship']);
+      }
+    }
+    
+    const result = await db.insert(layers).values(layerData as any).returning();
+    if (Array.isArray(result) && result.length > 0) {
+      return result[0] as Layer;
+    }
+    throw new Error('Failed to create layer');
+  }
+
+  async updateLayer(id: string, updates: UpdateLayer): Promise<Layer | undefined> {
+    const current = await this.getLayer(id);
+    if (!current) return undefined;
+    
+    // Validate parent layer if being updated
+    if ((updates as any).parentLayerId) {
+      // Prevent circular references
+      if ((updates as any).parentLayerId === id) {
+        throw new ValidationError('Cannot set layer as its own parent', ['Circular reference']);
+      }
+      
+      const parentLayer = await this.getLayer((updates as any).parentLayerId);
+      if (!parentLayer) {
+        throw new ValidationError('Parent layer not found', ['Invalid parentLayerId']);
+      }
+      
+      // Parent layer must be in the same scene
+      if (parentLayer.sceneId !== current.sceneId) {
+        throw new ValidationError('Parent layer must be in the same scene', ['Invalid parent-child relationship']);
+      }
+      
+      // Check for deeper circular references
+      let checkParent: Layer | undefined = parentLayer;
+      while (checkParent && (checkParent as any).parentLayerId) {
+        if ((checkParent as any).parentLayerId === id) {
+          throw new ValidationError('Cannot create circular reference', ['Circular reference']);
+        }
+        checkParent = await this.getLayer((checkParent as any).parentLayerId);
+      }
+    }
+    
+    const result = await db.update(layers)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(layers.id, id))
+      .returning();
+    return result[0] as Layer | undefined;
+  }
+
+  async deleteLayer(id: string): Promise<boolean> {
+    return await db.transaction(async (tx) => {
+      // Get all child layers
+      const childLayers = await tx.select().from(layers).where(eq(layers.parentLayerId, id));
+      
+      // Recursively delete child layers
+      for (const childLayer of childLayers) {
+        await this.deleteLayer(childLayer.id);
+      }
+      
+      // Delete layer keyframes
+      await tx.delete(keyframes).where(eq(keyframes.layerId, id));
+      
+      // Get visual elements for this layer
+      const elements = await tx.select().from(visualElements).where(eq(visualElements.layerId, id));
+      for (const element of elements) {
+        // Delete element keyframes
+        await tx.delete(keyframes).where(eq(keyframes.visualElementId, element.id));
+      }
+      
+      // Delete visual elements
+      await tx.delete(visualElements).where(eq(visualElements.layerId, id));
+      
+      // Finally delete the layer
+      const result = await tx.delete(layers).where(eq(layers.id, id));
+      return (result.rowCount ?? 0) > 0;
+    });
+  }
+
+  // Visual Element operations
+  async getVisualElement(id: string): Promise<VisualElement | undefined> {
+    const [element] = await db.select().from(visualElements).where(eq(visualElements.id, id));
+    return element || undefined;
+  }
+
+  async getVisualElementsByLayerId(layerId: string): Promise<VisualElement[]> {
+    return await db.select().from(visualElements)
+      .where(eq(visualElements.layerId, layerId))
+      .orderBy(visualElements.startFrame, visualElements.zIndex);
+  }
+
+  async getVisualElementsBySceneId(sceneId: string): Promise<VisualElement[]> {
+    return await db.select({
+      id: visualElements.id,
+      layerId: visualElements.layerId,
+      elementType: visualElements.elementType,
+      name: visualElements.name,
+      startFrame: visualElements.startFrame,
+      endFrame: visualElements.endFrame,
+      duration: visualElements.duration,
+      content: visualElements.content,
+      style: visualElements.style,
+      isVisible: visualElements.isVisible,
+      isLocked: visualElements.isLocked,
+      zIndex: visualElements.zIndex,
+      createdAt: visualElements.createdAt,
+      updatedAt: visualElements.updatedAt,
+    })
+    .from(visualElements)
+    .leftJoin(layers, eq(visualElements.layerId, layers.id))
+    .where(eq(layers.sceneId, sceneId))
+    .orderBy(visualElements.startFrame, visualElements.zIndex);
+  }
+
+  async createVisualElement(elementData: InsertVisualElement & { layerId: string }): Promise<VisualElement> {
+    // Get layer and scene bounds for validation
+    const layer = await this.getLayer(elementData.layerId);
+    if (!layer) {
+      throw new ValidationError('Layer not found', ['Invalid layerId']);
+    }
+    
+    const scene = await this.getScene(layer.sceneId!);
+    if (!scene) {
+      throw new ValidationError('Scene not found', ['Invalid scene for layer']);
+    }
+    
+    const sceneBounds = {
+      startFrame: scene.startFrame || 0,
+      endFrame: scene.endFrame || 0
+    };
+    
+    // Validate frame ranges against scene
+    const violations = validateFrameRange(elementData, sceneBounds);
+    if (violations.length > 0) {
+      throw new ValidationError('Visual element validation failed', violations);
+    }
+    
+    const result = await db.insert(visualElements).values(elementData as any).returning();
+    return result[0] as VisualElement;
+  }
+
+  async updateVisualElement(id: string, updates: UpdateVisualElement): Promise<VisualElement | undefined> {
+    // Get current element, layer, and scene for validation
+    const current = await this.getVisualElement(id);
+    if (!current) return undefined;
+    
+    const layer = await this.getLayer(current.layerId!);
+    if (!layer) return undefined;
+    
+    const scene = await this.getScene(layer.sceneId!);
+    if (!scene) return undefined;
+    
+    const sceneBounds = {
+      startFrame: scene.startFrame || 0,
+      endFrame: scene.endFrame || 0
+    };
+    
+    // Merge current data with updates for validation
+    const mergedData = { ...current, ...updates };
+    const violations = validateFrameRange(mergedData, sceneBounds);
+    if (violations.length > 0) {
+      throw new ValidationError('Visual element validation failed', violations);
+    }
+    
+    const result = await db.update(visualElements)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(visualElements.id, id))
+      .returning();
+    return result[0] as VisualElement | undefined;
+  }
+
+  async deleteVisualElement(id: string): Promise<boolean> {
+    return await db.transaction(async (tx) => {
+      // Delete element keyframes
+      await tx.delete(keyframes).where(eq(keyframes.visualElementId, id));
+      
+      // Delete the visual element
+      const result = await tx.delete(visualElements).where(eq(visualElements.id, id));
+      return (result.rowCount ?? 0) > 0;
+    });
+  }
+
+  // Audio Track operations
+  async getAudioTrack(id: string): Promise<AudioTrack | undefined> {
+    const [track] = await db.select().from(audioTracks).where(eq(audioTracks.id, id));
+    return track || undefined;
+  }
+
+  async getAudioTracksBySceneId(sceneId: string): Promise<AudioTrack[]> {
+    return await db.select().from(audioTracks)
+      .where(eq(audioTracks.sceneId, sceneId))
+      .orderBy(audioTracks.trackNumber, audioTracks.startFrame);
+  }
+
+  async createAudioTrack(trackData: InsertAudioTrack & { sceneId: string }): Promise<AudioTrack> {
+    // Get scene bounds for validation
+    const scene = await this.getScene(trackData.sceneId);
+    if (!scene) {
+      throw new ValidationError('Scene not found', ['Invalid sceneId']);
+    }
+    
+    const sceneBounds = {
+      startFrame: scene.startFrame || 0,
+      endFrame: scene.endFrame || 0
+    };
+    
+    // Validate frame ranges against scene
+    const violations = validateFrameRange(trackData, sceneBounds);
+    if (violations.length > 0) {
+      throw new ValidationError('Audio track validation failed', violations);
+    }
+    
+    const result = await db.insert(audioTracks).values(trackData as any).returning();
+    return result[0] as AudioTrack;
+  }
+
+  async updateAudioTrack(id: string, updates: UpdateAudioTrack): Promise<AudioTrack | undefined> {
+    // Get current track and scene for validation
+    const current = await this.getAudioTrack(id);
+    if (!current) return undefined;
+    
+    const scene = await this.getScene(current.sceneId!);
+    if (!scene) return undefined;
+    
+    const sceneBounds = {
+      startFrame: scene.startFrame || 0,
+      endFrame: scene.endFrame || 0
+    };
+    
+    // Merge current data with updates for validation
+    const mergedData = { ...current, ...updates };
+    const violations = validateFrameRange(mergedData, sceneBounds);
+    if (violations.length > 0) {
+      throw new ValidationError('Audio track validation failed', violations);
+    }
+    
+    const result = await db.update(audioTracks)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(audioTracks.id, id))
+      .returning();
+    return result[0] as AudioTrack | undefined;
+  }
+
+  async deleteAudioTrack(id: string): Promise<boolean> {
+    return await db.transaction(async (tx) => {
+      // Delete track keyframes
+      await tx.delete(keyframes).where(eq(keyframes.audioTrackId, id));
+      
+      // Delete the audio track
+      const result = await tx.delete(audioTracks).where(eq(audioTracks.id, id));
+      return (result.rowCount ?? 0) > 0;
+    });
+  }
+
+  // Keyframe operations
+  async getKeyframe(id: string): Promise<Keyframe | undefined> {
+    const [keyframe] = await db.select().from(keyframes).where(eq(keyframes.id, id));
+    return keyframe || undefined;
+  }
+
+  async getKeyframesByVisualElementId(visualElementId: string): Promise<Keyframe[]> {
+    return await db.select().from(keyframes)
+      .where(eq(keyframes.visualElementId, visualElementId))
+      .orderBy(keyframes.frame);
+  }
+
+  async getKeyframesByAudioTrackId(audioTrackId: string): Promise<Keyframe[]> {
+    return await db.select().from(keyframes)
+      .where(eq(keyframes.audioTrackId, audioTrackId))
+      .orderBy(keyframes.frame);
+  }
+
+  async getKeyframesByLayerId(layerId: string): Promise<Keyframe[]> {
+    return await db.select().from(keyframes)
+      .where(eq(keyframes.layerId, layerId))
+      .orderBy(keyframes.frame);
+  }
+
+  async getKeyframesByProperty(elementId: string, property: string): Promise<Keyframe[]> {
+    return await db.select().from(keyframes)
+      .where(and(
+        eq(keyframes.property, property),
+        sql`(${keyframes.visualElementId} = ${elementId} OR ${keyframes.audioTrackId} = ${elementId} OR ${keyframes.layerId} = ${elementId})`
+      ))
+      .orderBy(keyframes.frame);
+  }
+
+  async createKeyframe(keyframeData: InsertKeyframe & { visualElementId?: string; audioTrackId?: string; layerId?: string }): Promise<Keyframe> {
+    // Validate that at least one element reference exists
+    if (!keyframeData.visualElementId && !keyframeData.audioTrackId && !keyframeData.layerId) {
+      throw new ValidationError('Keyframe must be associated with an element', ['Missing element reference']);
+    }
+    
+    // Validate frame is within bounds of the associated element
+    let elementBounds: { startFrame?: number; endFrame?: number } | null = null;
+    
+    if (keyframeData.visualElementId) {
+      const element = await this.getVisualElement(keyframeData.visualElementId);
+      if (!element) {
+        throw new ValidationError('Visual element not found', ['Invalid visualElementId']);
+      }
+      elementBounds = { startFrame: element.startFrame || 0, endFrame: element.endFrame || 0 };
+    } else if (keyframeData.audioTrackId) {
+      const track = await this.getAudioTrack(keyframeData.audioTrackId);
+      if (!track) {
+        throw new ValidationError('Audio track not found', ['Invalid audioTrackId']);
+      }
+      elementBounds = { startFrame: track.startFrame || 0, endFrame: track.endFrame || 0 };
+    } else if (keyframeData.layerId) {
+      const layer = await this.getLayer(keyframeData.layerId);
+      if (!layer) {
+        throw new ValidationError('Layer not found', ['Invalid layerId']);
+      }
+      // For layer keyframes, use the scene bounds
+      const scene = await this.getScene(layer.sceneId!);
+      if (scene) {
+        elementBounds = { startFrame: scene.startFrame || 0, endFrame: scene.endFrame || 0 };
+      }
+    }
+    
+    // Validate keyframe frame is within element bounds
+    if (elementBounds && keyframeData.frame !== undefined) {
+      if (keyframeData.frame < (elementBounds.startFrame || 0) || 
+          keyframeData.frame > (elementBounds.endFrame || 0)) {
+        throw new ValidationError('Keyframe frame out of bounds', 
+          [`Frame ${keyframeData.frame} must be between ${elementBounds.startFrame} and ${elementBounds.endFrame}`]);
+      }
+    }
+    
+    const [keyframe] = await db.insert(keyframes).values(keyframeData).returning();
+    return keyframe;
+  }
+
+  async updateKeyframe(id: string, updates: UpdateKeyframe): Promise<Keyframe | undefined> {
+    const current = await this.getKeyframe(id);
+    if (!current) return undefined;
+    
+    // If frame is being updated, validate bounds
+    if (updates.frame !== undefined) {
+      let elementBounds: { startFrame?: number; endFrame?: number } | null = null;
+      
+      if (current.visualElementId) {
+        const element = await this.getVisualElement(current.visualElementId);
+        if (element) {
+          elementBounds = { startFrame: element.startFrame || 0, endFrame: element.endFrame || 0 };
+        }
+      } else if (current.audioTrackId) {
+        const track = await this.getAudioTrack(current.audioTrackId);
+        if (track) {
+          elementBounds = { startFrame: track.startFrame || 0, endFrame: track.endFrame || 0 };
+        }
+      } else if (current.layerId) {
+        const layer = await this.getLayer(current.layerId);
+        if (layer) {
+          const scene = await this.getScene(layer.sceneId!);
+          if (scene) {
+            elementBounds = { startFrame: scene.startFrame || 0, endFrame: scene.endFrame || 0 };
+          }
+        }
+      }
+      
+      if (elementBounds && (updates.frame < (elementBounds.startFrame || 0) || 
+          updates.frame > (elementBounds.endFrame || 0))) {
+        throw new ValidationError('Keyframe frame out of bounds', 
+          [`Frame ${updates.frame} must be between ${elementBounds.startFrame} and ${elementBounds.endFrame}`]);
+      }
+    }
+    
+    const [keyframe] = await db.update(keyframes)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(keyframes.id, id))
+      .returning();
+    return keyframe || undefined;
+  }
+
+  async deleteKeyframe(id: string): Promise<boolean> {
+    const result = await db.delete(keyframes).where(eq(keyframes.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async deleteKeyframesByElement(elementId: string, elementType: 'visual' | 'audio' | 'layer'): Promise<boolean> {
+    let result;
+    
+    if (elementType === 'visual') {
+      result = await db.delete(keyframes).where(eq(keyframes.visualElementId, elementId));
+    } else if (elementType === 'audio') {
+      result = await db.delete(keyframes).where(eq(keyframes.audioTrackId, elementId));
+    } else if (elementType === 'layer') {
+      result = await db.delete(keyframes).where(eq(keyframes.layerId, elementId));
+    } else {
+      return false;
+    }
+    
+    return (result.rowCount ?? 0) >= 0;
+  }
+
+  // Animation Curve operations
+  async getAnimationCurve(id: string): Promise<AnimationCurve | undefined> {
+    const [curve] = await db.select().from(animationCurves).where(eq(animationCurves.id, id));
+    return curve || undefined;
+  }
+
+  async getAnimationCurves(): Promise<AnimationCurve[]> {
+    return await db.select().from(animationCurves)
+      .where(eq(animationCurves.isBuiltIn, true))
+      .orderBy(animationCurves.name);
+  }
+
+  async getAnimationCurvesByUserId(userId: string): Promise<AnimationCurve[]> {
+    return await db.select().from(animationCurves)
+      .where(eq(animationCurves.createdById, userId))
+      .orderBy(animationCurves.name);
+  }
+
+  async createAnimationCurve(curveData: InsertAnimationCurve & { createdById: string }): Promise<AnimationCurve> {
+    const result = await db.insert(animationCurves).values(curveData as any).returning();
+    return result[0] as AnimationCurve;
+  }
+
+  async updateAnimationCurve(id: string, updates: UpdateAnimationCurve): Promise<AnimationCurve | undefined> {
+    const result = await db.update(animationCurves)
+      .set({ ...updates, updatedAt: new Date() } as any)
+      .where(eq(animationCurves.id, id))
+      .returning();
+    return result[0] as AnimationCurve | undefined;
+  }
+
+  async deleteAnimationCurve(id: string): Promise<boolean> {
+    const result = await db.delete(animationCurves).where(eq(animationCurves.id, id));
     return (result.rowCount ?? 0) > 0;
   }
 }
