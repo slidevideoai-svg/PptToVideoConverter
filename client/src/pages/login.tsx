@@ -107,6 +107,22 @@ export default function Login() {
             </form>
           </Form>
 
+          <div className="mt-4">
+            <Button 
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={isLoading}
+              onClick={() => {
+                form.setValue("username", "admin");
+                form.setValue("password", "admin123");
+              }}
+              data-testid="button-admin-login"
+            >
+              Entrar com Administrador
+            </Button>
+          </div>
+
           <div className="mt-6">
             <Separator />
             <div className="mt-6 text-center text-sm">
